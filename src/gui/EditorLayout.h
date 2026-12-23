@@ -60,7 +60,8 @@ inline Size snapToInner(Size proposed, Size natural, uint32_t header, uint32_t k
 inline Size clampEditor(Size s, uint32_t minHeight = kMinHeight) { return {std::max(s.w, kMinWidth), std::max(s.h, minHeight)}; }
 
 // Where the inner GUI's view goes inside `area` (area-relative coordinates).
-//  - scalable (a fixed-size webview GUI): zoomed to fit the area, keeping its aspect ratio, never past it
+//  - scalable (a fixed-size webview GUI): zoomed to fit the area, keeping its aspect ratio, never past it, and
+//    centred: a host that refuses to shrink the window (closing the keyboard) leaves more height than the GUI can fill
 //  - otherwise the view keeps `view` (its own size, or what adjust_size gave a resizable GUI), centred
 //    horizontally, top-aligned; a native fixed-size GUI larger than the area is cut at the right/bottom
 inline Frame placeInner(Frame area, Size view, Size natural, bool scalable) {
@@ -70,6 +71,7 @@ inline Frame placeInner(Frame area, Size view, Size natural, bool scalable) {
 		f.zoom = s;
 		f.w = std::min(std::floor(natural.w * s), area.w);
 		f.h = std::min(std::floor(natural.h * s), area.h);
+		f.y = std::floor((area.h - f.h) / 2);
 	}
 	f.x = std::max(0.0, std::floor((area.w - f.w) / 2));
 	return f;

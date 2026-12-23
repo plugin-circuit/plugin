@@ -212,7 +212,13 @@ std::string checkFill() {
 		NSView *v = holder.subviews.firstObject;
 		if (!v) return "no inner GUI to check the fill of";
 		if (![v isKindOfClass:[WKWebView class]]) return ""; // a native fixed GUI isn't scaled: nothing to fill
-		if (holder.bounds.size.width - v.frame.size.width > 1.5 || holder.bounds.size.height - v.frame.size.height > 1.5)
+		const double spareW = holder.bounds.size.width - v.frame.size.width, spareH = holder.bounds.size.height - v.frame.size.height;
+		// the keyboard closed after the last drag and the host kept its size: the spare height is above and below
+		if (mode == Mode::Refuse && spareW <= 1.5 && spareH > 1.5 && std::fabs(v.frame.origin.y - spareH / 2) <= 1) {
+			std::printf("refused shrink: %.0f px of spare height, GUI centred\n", spareH);
+			return "";
+		}
+		if (spareW > 1.5 || spareH > 1.5)
 			return "inner GUI " + str(v.frame) + " doesn't fill its area " + str(holder.bounds);
 	}
 	return "";

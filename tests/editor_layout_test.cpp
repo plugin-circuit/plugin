@@ -57,6 +57,7 @@ int main() {
 				const double aspect = double(natural.w) / natural.h, got = f.w / f.h;
 				CHECK(got > aspect * 0.99 && got < aspect * 1.01);
 				CHECK(f.x == std::floor((area.w - f.w) / 2));
+				CHECK(f.y == std::floor((area.h - f.h) / 2));
 				// it fills one side of the area (no needless letterboxing), unless zoom is at a limit
 				if (f.zoom > kMinZoom && f.zoom < kMaxZoom) CHECK(area.w - f.w < 1.5 || area.h - f.h < 1.5);
 			}
@@ -65,6 +66,13 @@ int main() {
 		auto area = innerArea(editorForInner(natural, header, 0), header, 0);
 		auto f = placeInner(area, natural, natural, true);
 		CHECK(f.zoom == 1 && f.w == natural.w && f.h == natural.h);
+	}
+
+	// the keyboard closes and the host refuses to shrink the window: its height is shared above and below the GUI
+	{
+		const Size natural{900, 671}, editor = snapToInner({1100, 900}, natural, header, kb);
+		auto f = placeInner(innerArea(editor, header, 0), natural, natural, true);
+		CHECK(f.x == 0 && std::abs(f.y - kb / 2.0) <= 1);
 	}
 
 	// a fixed native GUI keeps its size, centred, top-aligned

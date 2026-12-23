@@ -13,6 +13,34 @@ webview-gui is the bridge's GUI layer: it turns a WCLAP's web page into a native
 CHOC elsewhere), serves the page's files from the plugin and relays messages between the page and the DSP. It's a
 git submodule of the bridge (`modules/webview-gui`); our bridge fork points it at our webview-gui fork.
 
+## Pull requests to send
+
+The fixes stay in our fork for now. Nothing is sent before launch, and only after Valentin has said yes to that pull
+request. Send them one at a time, in this order, small and general ones first. Each is a branch from upstream `main`
+with that one commit cherry-picked, never our whole `plugin-circuit` branch. All of these apply to upstream `cd11d22`
+on their own (`git apply --check`); build and test each branch alone before sending it.
+
+| # | Commit | Title | Description |
+| --- | --- | --- | --- |
+| 1 | `34f15dd` | Enable Wasmtime's exceptions proposal | WCLAPs built with `-fwasm-exceptions` currently fail to load with "exceptions proposal not enabled". This turns the proposal on in the Wasmtime config, so C++ plugins that use exceptions load; modules without them are unaffected. |
+| 2 | `1e8ee00` | Hand WCLAPs a filled-in host struct | The host struct's CLAP version was zero, so plugins that check `clap_version_is_compatible()` refused to create an instance. It now has a CLAP version, name, vendor, url and version. |
+| 3 | `56ca86c` | Transfer whole requests in the stream proxies | The stream proxies moved at most 1 kB per call, so plugins that expect one call to write everything (a web page from `get_resource`, for example) were cut off. They now loop until the request is done. |
+| 4 | `1c5a46a` | Resolve the webview host extension before the plugin lookup | A WCLAP may ask for host extensions inside `create_plugin()`, before the bridge has registered the instance, and then didn't get the webview extension. |
+| 5 | `76ade06` | Initialise the WCLAP before querying its extensions | The webview helper queried extensions before `init()`, which clap-helpers-based plugins treat as an error and abort on. |
+| 6 | `7143682` | Call gui methods only between create() and destroy() | clap-helpers-based plugins abort when a `clap.gui` method is called outside a successful `create()` / `destroy()` pair. |
+| 7 | `8bf7670` | Provide clap.gui for webview-only WCLAPs | WCLAPs that implement `clap.webview` but not `clap.gui` had no GUI in native hosts. The bridge now provides `clap.gui` for them. |
+| 8 | `b7dec90` | Serve webview resources from the bundle | When a WCLAP doesn't provide a relative resource itself, the bridge now serves the file from its bundle, and refuses paths that would leave it. |
+
+Number 1 was checked on its own on 2026-12-23: unmodified upstream refuses RipplerX and Six Sines, upstream plus this
+commit runs them at the same output level as our bridge.
+
+Not ready as pull requests:
+
+- `4692aad`, `6f6e08d` (the audio thread never waits, dropout concealment) and `f670e68` to `fa36d82` (own audio
+  instance through the thread-attach shim): large design changes. Open an issue and agree on the approach first.
+- `f565766`, `6bc26a2` (iOS), `380bc83` (compile cache): only if upstream wants them.
+- The `webview-gui` submodule commits: their fixes go to webview-gui itself, see its table below.
+
 ## Patches without a fork
 
 | Patch | Module | Fix |

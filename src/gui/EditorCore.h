@@ -104,13 +104,14 @@ protected:
 	bool inLayout = false;
 	layout::Size lastFromHost; // as the host gave it
 	std::atomic<uint64_t> pendingInnerSize{0}; // inner request_resize during our layout: (w << 32 | h), applied in tick()
-	std::string view = "browse";               // plugin | browse | macros | params | settings
+	std::string view = "browse";               // plugin | browse | macros | params | settings | build
 	bool innerGuiCreated = false;
 	uint32_t innerW = 0, innerH = 0;
 	uint32_t keyboardHeight = 0; // on-screen keyboard strip at the bottom (instruments), drawn by the web UI
 	static constexpr uint32_t kKeyboardHeight = 112;
 	Api api;                // the page's one API (docs/MESSAGING.md): this editor is transport plus window logic
 	bool pageReady = false; // the page said hello
+	std::string token;      // only our own pages know it: see create()
 	int ticks = 0;
 	std::chrono::steady_clock::time_point callsAt{}, reconcileAt{};
 	uint64_t callsLast[4] = {0, 0, 0, 0};

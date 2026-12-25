@@ -35,6 +35,8 @@ public:
 	// Thread safe. Compiling a large module can take seconds: call off the main/audio thread.
 	// `dataDir` gets presets/, cache/ and var/ subfolders for the WCLAP's WASI filesystem.
 	static std::shared_ptr<WclapModule> open(const std::string &bundleDir, const std::string &dataDir, std::string &error);
+	// A module that is in no folder. It gets no files of its own.
+	static std::shared_ptr<WclapModule> openModule(const std::vector<uint8_t> &module, std::string &error);
 
 private:
 	static bool ensureGlobalInit(std::string &error);

@@ -7,7 +7,9 @@
 
 #include "core/Util.h"
 
+#include <fstream>
 #include <map>
+#include <random>
 #include <wclap-bridge.h>
 
 namespace plugincircuit {
@@ -104,6 +106,28 @@ std::shared_ptr<WclapModule> WclapLibrary::open(const std::string &bundleDir, co
 	module->dir_ = bundleDir;
 	openModules[bundleDir] = module;
 	return module;
+}
+
+// The bridge opens folders, and has read the module once it returned: the folder only lives that long. Compiling the
+// same module again is quick, Wasmtime caches by content.
+std::shared_ptr<WclapModule> WclapLibrary::openModule(const std::vector<uint8_t> &module, std::string &error) {
+	std::random_device random;
+	std::error_code ec;
+	const auto dir = fs::temp_directory_path(ec) / ("plugincircuit-patch-" + std::to_string(random()) + "-" + std::to_string(random()));
+	if (ec || !fs::create_directories(dir, ec)) {
+		error = "Can't write to the temporary folder";
+		return nullptr;
+	}
+	std::ofstream file(dir / "module.wasm", std::ios::binary);
+	file.write(reinterpret_cast<const char *>(module.data()), std::streamsize(module.size()));
+	file.close();
+	std::shared_ptr<WclapModule> opened;
+	if (file) opened = open(utf8(dir), "", error);
+	else error = "Can't write to the temporary folder";
+	fs::remove_all(dir, ec);
+	std::lock_guard<std::mutex> lock(libraryMutex);
+	openModules.erase(utf8(dir)); // nobody opens it again
+	return opened;
 }
 
 } // namespace plugincircuit

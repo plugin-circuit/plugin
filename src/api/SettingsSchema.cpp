@@ -75,7 +75,7 @@ const std::vector<Setting> &schema() {
 		}
 		{ // the view the editor opens on while a plugin is loaded ("settings" is never restored)
 			Setting s{"view", Scope::Instance, Type::Choice};
-			s.choices = {"plugin", "browse", "macros", "params"};
+			s.choices = {"plugin", "browse", "macros", "params", "build"};
 			v.push_back(s);
 		}
 		{ // the on-screen keyboard's lowest key, in octaves (C3; 3 octaves shown, the top key at most 127)

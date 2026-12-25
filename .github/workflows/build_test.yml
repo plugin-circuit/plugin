@@ -42,6 +42,7 @@ jobs:
       - name: system libraries (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libgtkmm-3.0-dev libasound2-dev libpulse-dev xvfb
+      - uses: oven-sh/setup-bun@v2 # the Build view's page
       - uses: plugin-circuit/ci-actions/setup-build-tools@v0.1.2
         with:
           LLVM: ${{ matrix.llvm }}
@@ -64,6 +65,7 @@ jobs:
           path: |
             build/plugins/
             build/editor-window-*.ppm
+            build/build-view-*.png
           retention-days: 14
       # a crash on Windows prints nothing: rerun one WCLAP test under cdb for the stack
       - name: crash stack (Windows)

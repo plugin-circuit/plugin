@@ -2,6 +2,7 @@
 
 #include "core/Catalog.h"
 #include "core/CatalogHealth.h"
+#include "gui/BuilderFiles.h"
 #include "plugin/PluginCircuitPlugin.h"
 
 #include <choc/text/choc_JSON.h>
@@ -190,7 +191,11 @@ void EditorCore::applyInnerSize(uint32_t w, uint32_t h) {
 }
 
 void EditorCore::innerDidChange() {
-	if (plugin.innerForGui()) view = "plugin"; // a finished load always lands on its GUI
+	if (plugin.patchLoaded()) { // it has no GUI: the Build view shows its controls
+		if (view == "plugin" || view == "browse") view = "build";
+	} else if (plugin.innerForGui()) {
+		view = "plugin"; // a finished load always lands on its GUI
+	}
 	if (view == "plugin") createInnerGui();
 	layout(); // the ui store's innerGui changes with it: patched on the next tick
 }
@@ -210,7 +215,8 @@ void EditorCore::setKeyboard(bool open) {
 
 void EditorCore::setView(const std::string &v) {
 	if (debugUi()) std::fprintf(stderr, "[plugincircuit] setView %s -> %s\n", view.c_str(), v.c_str());
-	view = v;
+	view = v == "plugin" && plugin.patchLoaded() ? "build" : v;
+	plugin.showSound(view == "build");
 	if (view != "settings") plugin.changeInstance(choc::value::createObject("Ui", "view", view)); // reopened on it
 	if (view == "plugin") createInnerGui();
 	layout();
@@ -246,7 +252,8 @@ void EditorCore::registerApi() {
 				                 return e;
 		                 if (v.hasObjectMember("view")) {
 			                 const std::string next = v["view"].isString() ? std::string(v["view"].getString()) : "";
-			                 if (next != "plugin" && next != "browse" && next != "macros" && next != "params" && next != "settings")
+			                 if (next != "plugin" && next != "browse" && next != "macros" && next != "params" && next != "settings" &&
+			                     next != "build")
 				                 return "unknown view '" + next + "'";
 			                 setView(next);
 		                 }
@@ -306,6 +313,7 @@ void EditorCore::registerApi() {
 
 // the page's one call: request(name, args) -> {ok, result | error}
 choc::value::Value EditorCore::request(const choc::value::ValueView &args) {
+	if (args.size() < 3 || args[2].getWithDefault<std::string>("") != token) return choc::value::createObject("Reply", "ok", false, "error", "not our page");
 	const std::string name = args.size() > 0 && args[0].isString() ? std::string(args[0].getString()) : "";
 	const auto a = args.size() > 1 ? args[1] : choc::value::ValueView();
 	auto reply = api.request(name, a);
@@ -405,8 +413,15 @@ bool EditorCore::create() {
 	// WebView2 starts asynchronously and refuses to bind before that: here the page hasn't loaded yet on any system
 	options.webviewIsReady = [this](choc::ui::WebView &page) {
 		page.bind("plugincircuitRequest", [this](const choc::value::ValueView &args) -> choc::value::Value { return request(args); });
+		page.bind("breadboardRequest", [this](const choc::value::ValueView &args) -> choc::value::Value { // the Build view's page
+			if (args.size() < 3 || args[2].getWithDefault<std::string>("") != token) return {};
+			return plugin.buildRequest(args[0].getWithDefault<std::string>(""), args[1]);
+		});
 	};
-	options.fetchResource = [](const std::string &path) -> std::optional<choc::ui::WebView::Options::Resource> {
+	// WebKit lets every frame post to the native side: the catalog, and a patch's own interface, which may come with
+	// somebody else's session. So our pages get a secret in their HTML, which those frames can't read.
+	token = builder::makeToken();
+	options.fetchResource = [token = token](const std::string &path) -> std::optional<choc::ui::WebView::Options::Resource> {
 		auto p = path == "/" ? std::string("/index.html") : path;
 		auto q = p.find('?');
 		if (q != std::string::npos) p = p.substr(0, q);
@@ -414,9 +429,10 @@ bool EditorCore::create() {
 			choc::ui::WebView::Options::Resource res;
 			res.data.assign(r->data, r->data + r->size);
 			res.mimeType = r->mime;
+			if (p == "/index.html") builder::insertToken(res.data, "PLUGINCIRCUIT_TOKEN", token);
 			return res;
 		}
-		return std::nullopt;
+		return builder::file(p, token);
 	};
 	web = std::make_unique<choc::ui::WebView>(options);
 	if (!web->loadedOK()) {
@@ -432,7 +448,9 @@ bool EditorCore::create() {
 
 	// the view this instance was last on (its state), if it still makes sense: no plugin, no plugin views
 	const std::string last = plugin.instance()["view"].getWithDefault<std::string>("plugin");
-	view = plugin.innerForGui() ? last : "browse";
+	view = last == "build" && (plugin.patchLoaded() || plugin.hasDraft()) ? last : !plugin.innerForGui() ? "browse" : last;
+	if (view == "plugin" && plugin.patchLoaded()) view = "build";
+	plugin.showSound(view == "build");
 	if (debugUi()) std::fprintf(stderr, "[plugincircuit] editor created, view %s\n", view.c_str());
 	if (view == "plugin") createInnerGui();
 	startPlatform();
@@ -446,6 +464,7 @@ bool EditorCore::create() {
 void EditorCore::shutdown() {
 	CatalogHealth::want(false);
 	plugin.showDawNotes(false);
+	plugin.showSound(false);
 	stopPlatform();
 	plugin.uiAllNotesOff(); // notes held on the on-screen keyboard die with the editor
 	timer = {};

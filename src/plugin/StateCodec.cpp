@@ -13,7 +13,7 @@ namespace plugincircuit {
 
 namespace {
 
-constexpr uint32_t kStateVersion = 2;
+constexpr uint32_t kStateVersion = 3;
 
 void putU32(std::vector<uint8_t> &out, uint32_t v) {
 	for (int i = 0; i < 4; ++i) out.push_back(uint8_t(v >> (8 * i)));
@@ -55,6 +55,10 @@ std::vector<uint8_t> encodeState(const HostState &s) {
 	                                      "packageId", s.packageId, "packageSha256", s.packageSha256, "moduleSha256", s.moduleSha256,
 	                                      "autoMapped", s.macros.autoMapped, "macros", macros, "innerParams", params);
 	json.addMember("instance", settings::sanitize(Scope::Instance, s.instance));
+	const auto &p = s.patch;
+	if (!p.draft.empty() || p.module)
+		json.addMember("patch", choc::value::createObject("Patch", "draft", p.draft, "source", p.source, "name", p.name, "ui", p.ui,
+		                                                  "view", p.view, "visual", p.visual));
 	auto text = choc::json::toString(json, false);
 
 	std::vector<uint8_t> out = {'P', 'L', 'C', 'I'};
@@ -63,6 +67,8 @@ std::vector<uint8_t> encodeState(const HostState &s) {
 	out.insert(out.end(), text.begin(), text.end());
 	putU32(out, (uint32_t)s.innerState.size());
 	out.insert(out.end(), s.innerState.begin(), s.innerState.end());
+	putU32(out, p.module ? (uint32_t)p.module->size() : 0);
+	if (p.module) out.insert(out.end(), p.module->begin(), p.module->end());
 	return out;
 }
 
@@ -90,6 +96,15 @@ std::optional<HostState> decodeState(const std::vector<uint8_t> &in, std::string
 	HostState s;
 	s.instance = settings::defaults(Scope::Instance); // version 1 had none
 	s.innerState.assign(in.begin() + (long)pos, in.begin() + (long)(pos + innerSize));
+	pos += innerSize;
+	uint32_t moduleSize = 0;
+	if (version >= 3) {
+		if (!getU32(in, pos, moduleSize) || moduleSize > in.size() - pos) {
+			error = "truncated patch";
+			return std::nullopt;
+		}
+		if (moduleSize) s.patch.module = std::make_shared<const std::vector<uint8_t>>(in.begin() + (long)pos, in.begin() + (long)(pos + moduleSize));
+	}
 	try {
 		// Untrusted input: macro values are normalised, ids must be integral clap_ids (casting anything else is UB).
 		auto unit = [](double v) { return std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0; };
@@ -126,6 +141,15 @@ std::optional<HostState> decodeState(const std::vector<uint8_t> &in, std::string
 					}
 				}
 			}
+		}
+		if (version >= 3 && j.hasObjectMember("patch")) {
+			auto p = j["patch"];
+			s.patch.draft = str(p, "draft");
+			s.patch.source = str(p, "source");
+			s.patch.name = str(p, "name");
+			s.patch.ui = str(p, "ui");
+			if (str(p, "view") == "custom") s.patch.view = "custom";
+			if (const auto v = str(p, "visual"); v == "wave" || v == "spectrum") s.patch.visual = v;
 		}
 		if (version >= 2 && j.hasObjectMember("instance")) s.instance = settings::sanitize(Scope::Instance, j["instance"]);
 		if (j.hasObjectMember("innerParams") && j["innerParams"].isArray())

@@ -96,7 +96,11 @@ function subscribeStores() {
 }
 
 // ---------------------------------------------------------------- views
+const patchLoaded = () => !!(state.snap && state.snap.plugin && state.snap.plugin.patch);
+
 function setView(view, tellHost = true) {
+  if (view === "plugin" && patchLoaded()) view = "build"; // a patch's controls are there
+  if (view === "build" && !$("builder").src) $("builder").src = "/build/index.html";
   state.view = view;
   document.body.dataset.view = view;
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.view === view));
@@ -153,6 +157,7 @@ function render(full) {
   const plugin = s.plugin;
   const loading = ["fetching", "downloading", "compiling"].includes(s.status);
   document.body.classList.toggle("has-plugin", !!plugin);
+  document.body.classList.toggle("has-patch", patchLoaded());
   document.body.classList.toggle("instrument", !!s.instrument);
   const acceptsNotes = !!(plugin && plugin.noteInput);
   document.body.classList.toggle("accepts-notes", acceptsNotes);
@@ -185,7 +190,7 @@ function render(full) {
   if (plugin && plugin.latency) st.textContent = `${plugin.latency} smp`;
 
   for (const b of document.querySelectorAll(".tabs button"))
-    b.disabled = !plugin && b.dataset.view !== "browse";
+    b.disabled = !plugin && b.dataset.view !== "browse" && b.dataset.view !== "build";
 
   // loader + missing
   $("loaderTitle").textContent = { fetching: "Finding plugin", downloading: "Downloading", compiling: "Compiling WebAssembly" }[s.status] || "Loading";
@@ -590,7 +595,7 @@ function renderErrors(errors) {
 const isTextEntry = (el) => el instanceof Element && el.matches("input:not([type=range]):not([type=checkbox]), select, textarea, [contenteditable]");
 document.addEventListener("keydown", (e) => {
   if (isTextEntry(e.target)) return;
-  const keys = { 1: "plugin", 2: "macros", 3: "params", 4: "browse" };
+  const keys = { 1: "plugin", 2: "macros", 3: "params", 4: "browse", 5: "build" };
   if ((e.metaKey || e.ctrlKey) && keys[e.key]) { e.preventDefault(); setView(keys[e.key]); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === "r" && state.view === "browse") { e.preventDefault(); command("app.checkCatalog"); ensurePicker(true); return; }
   if ((e.metaKey || e.ctrlKey) && e.key === "k" && document.body.classList.contains("accepts-notes")) { e.preventDefault(); userToggleKeyboard(); return; }

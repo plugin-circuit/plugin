@@ -18,9 +18,13 @@ window.api = (() => {
   const streams = new Map(); // name -> listeners
   const events = new Map(); // topic -> listeners
 
+  // the core answers only our own pages (EditorCore::create): frames can't read this
+  const tokenElement = document.querySelector('meta[name="token"]');
+  const token = tokenElement ? tokenElement.content : "";
+  if (tokenElement) tokenElement.remove();
   function raw(name, args) {
     if (typeof window.plugincircuitRequest !== "function") return Promise.resolve({ ok: false, error: "no host" });
-    return Promise.resolve(window.plugincircuitRequest(name, args || {}));
+    return Promise.resolve(window.plugincircuitRequest(name, args || {}, token));
   }
   async function request(name, args) {
     const r = await raw(name, args);

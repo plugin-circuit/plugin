@@ -97,7 +97,7 @@ void PluginCircuitPlugin::registerApi(Api &api) {
 			                     v.addMember("plugin", choc::value::createObject(
 			                                               "Loaded", "id", inner->pluginId(), "name", m.name, "vendor", m.vendor, "type", m.type,
 			                                               "license", m.license, "packageId", m.packageId, "sha256", m.sha256,
-			                                               "hasGui", inner->gui() != nullptr, "latency", (int64_t)inner->latency(),
+			                                               "hasGui", inner->gui() != nullptr, "patch", current_->patch, "latency", (int64_t)inner->latency(),
 			                                               "mpe", inner->supportsMpe(), "noteInput", inner->hasNoteInput()));
 		                     } else {
 			                     v.addMember("plugin", Value());

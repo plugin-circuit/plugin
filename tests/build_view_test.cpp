@@ -1,0 +1,182 @@
+// The Build view: a patch written in our window becomes the loaded plugin. It plays, keeps its macros and values when the
+// code changes, and comes back with the project without the window. The window is never shown, no audio device is opened.
+// plugincircuit-build-view-test <PluginCircuit.clap> <synth|fx> <breadboard's tests/patches> <picture.png>
+#include "TestHost.h"
+#include "TestWindow.h"
+
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+
+namespace fs = std::filesystem;
+
+static const char *const kWindowApi =
+#if defined(__APPLE__)
+	CLAP_WINDOW_API_COCOA;
+#elif defined(_WIN32)
+	CLAP_WINDOW_API_WIN32;
+#else
+	CLAP_WINDOW_API_X11;
+#endif
+
+static std::string literal(const std::string &text) { // as a JavaScript string
+	std::string out = "\"";
+	for (char c : text) {
+		if (c == '"' || c == '\\') out += '\\';
+		if (c == '\n') out += "\\n";
+		else if (c != '\r') out += c;
+	}
+	return out + "\"";
+}
+
+int main(int argc, char **argv) {
+	CHECK(argc == 5);
+	const std::string bundle = argv[1], kind = argv[2];
+	const bool synth = kind == "synth";
+	const auto source = [&](const char *name) {
+		std::ifstream in(fs::path(argv[3]) / name);
+		CHECK(in, "%s", name);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	testwindow::start();
+	const auto home = fs::canonical(fs::temp_directory_path()) / ("plugincircuit-build-" + kind + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+#if defined(_WIN32)
+	_putenv_s("PLUGINCIRCUIT_HOME", home.string().c_str()); // not the user's
+	_putenv_s("PLUGINCIRCUIT_API", "http://127.0.0.1:9");    // no catalog: the view needs none
+#else
+	setenv("PLUGINCIRCUIT_HOME", home.c_str(), 1);
+	setenv("PLUGINCIRCUIT_API", "http://127.0.0.1:9", 1);
+#endif
+	countAudioAllocations();
+
+	TestHost h(bundle, kind);
+	h.input = 0.25f;
+	h.start();
+	auto *gui = (const clap_plugin_gui *)h.plugin->get_extension(h.plugin, CLAP_EXT_GUI);
+	uint32_t width = 0, height = 0;
+	CHECK(gui->create(h.plugin, kWindowApi, false) && gui->get_size(h.plugin, &width, &height));
+	const clap_window parent = testwindow::open(width, height);
+	CHECK(gui->set_parent(h.plugin, &parent) && gui->show(h.plugin));
+	auto web = testwindow::find(parent);
+	CHECK(web);
+	auto timers = [] { TestHost::runTimers(); };
+	auto pump = [&](double seconds) { testwindow::pump(seconds, timers); };
+	auto page = [&](const std::string &code) { return testwindow::js(web, code, timers); };
+	auto inside = [&](const std::string &code) { // in the Build view's page, as `document`
+		return page("((document) => document ? (" + code + ") : '')(document.getElementById('builder').contentDocument)");
+	};
+	auto text = [&](const char *id) { return inside(std::string("document.getElementById('") + id + "')?.textContent"); };
+	auto waitFor = [&](const char *what, const std::function<bool()> &ok) {
+		for (int i = 0; i < 300; ++i) {
+			h.idle();
+			if (ok()) return std::fprintf(stderr, "%s\n", what), void();
+			pump(0.05);
+		}
+		testwindow::picture(web, argv[4], timers);
+		CHECK(false, "%s | view %s | status: %s | error: %s", what, page("document.body.dataset.view").c_str(), text("status").c_str(), text("error").c_str());
+	};
+	auto write = [&](const std::string &code) { // as if typed over everything
+		inside("(() => { const c = document.querySelector('.cm-content'); c.focus(); document.getSelection().selectAllChildren(c); "
+		       "document.execCommand('insertText', false, " + literal(code) + "); return 1 })()");
+	};
+
+	waitFor("our page", [&] { return page("document.body.dataset.view") == "browse"; });
+	CHECK(page("document.querySelector('meta[name=token]') === null") == "1", "the page keeps its secret");
+	page("window.asked = 'waiting'; window.plugincircuitRequest('hello', {}, 'wrong').then(r => window.asked = String(r.ok)); 0");
+	waitFor("others aren't answered", [&] { return page("window.asked") == "false"; });
+	page("document.querySelector('.tabs [data-view=build]').click(); 0");
+	waitFor("the chooser", [&] { return inside("document.getElementById('start').open") == "1"; });
+	CHECK(inside("document.querySelectorAll('#start [data-kind]:enabled').length") == "1");
+	inside(std::string("document.querySelector('#start [data-kind=") + (synth ? "synth" : "effect") + "]').click()");
+	const std::string first = synth ? "Ladder Synth" : "Dub Echo";
+	waitFor("the first patch plays", [&] { return text("patch") == first; });
+	CHECK(page("document.body.dataset.view") == "build", "the view stays");
+	CHECK(page("document.getElementById('slotName').textContent") == first, "the header names it");
+
+	auto from = h.position();
+	if (synth) h.note(57, true);
+	h.record(9600);
+	CHECK(peak(h.since(from)) > 0.01, "sound");
+	if (synth) h.note(57, false);
+	const int knob = h.paramNamed(synth ? "Cutoff" : "Feedback");
+	CHECK(knob >= 0, "its controls are macros");
+	inside("(() => { const s = document.querySelector('.control input'); s.value = s.max; s.dispatchEvent(new document.defaultView.Event('input')); "
+	       "s.dispatchEvent(new document.defaultView.Event('change')); return 1 })()");
+	waitFor("a turned control reaches the DAW", [&] { return h.valuesOut > 0 && h.gestures == 1; });
+	h.automate(clap_id(knob), 1);
+	waitFor("automation moves the page's control", [&] {
+		return inside(std::string("(() => { const s = [...document.querySelectorAll('.control')].find(c => c.textContent.startsWith('") + (synth ? "Cutoff" : "Feedback") +
+		              "')).querySelector('input'); return s.value === s.max || Math.abs(s.valueAsNumber - Number(s.max)) < 1e-3 * Number(s.max) })()") == "1";
+	});
+	pump(0.5);
+	testwindow::picture(web, argv[4], timers);
+
+	if (synth) {
+		write(source("tone-a.dsp"));
+		waitFor("typed code plays", [&] { return text("patch") == "Tone A"; });
+		const int level = h.paramNamed("Level");
+		CHECK(level >= 0);
+		h.automate(clap_id(level), 0.2);
+		h.note(69, true);
+		h.record(9600);
+		auto x = h.record(9600);
+		CHECK(std::abs(peak(x) - 0.2) < 0.02 && std::abs(frequency(x) - 440) < 10, "peak %f, %f Hz", peak(x), frequency(x));
+
+		// other code while the key is down: it plays on, an octave up, with the same Level, and doesn't click
+		from = h.position();
+		write(source("tone-b.dsp"));
+		waitFor("changed code plays", [&] { return text("patch") == "Tone B"; });
+		h.record(4800);
+		const auto swapped = h.since(from);
+		float jump = 0;
+		for (size_t i = 1; i < swapped.size(); ++i) jump = std::max(jump, std::abs(swapped[i] - swapped[i - 1]));
+		CHECK(jump < 0.04, "largest step %f", jump); // the tone's own: 0.2 * 2 pi * 880 / 48000 = 0.023, plus the fade
+		x = h.record(9600);
+		CHECK(std::abs(peak(x) - 0.2) < 0.02 && std::abs(frequency(x) - 880) < 10, "peak %f, %f Hz", peak(x), frequency(x));
+		CHECK(h.paramNamed("Level") == level && h.paramNamed("Bright") >= 0, "Level keeps its macro");
+		h.note(69, false);
+		h.record(9600);
+		CHECK(peak(h.record(4800)) < 1e-3, "the note ends in the new patch");
+
+		// broken code: the last patch plays on
+		write("process = nonsense;");
+		waitFor("an error is shown", [&] { return inside("!document.getElementById('error').hidden") == "1"; });
+		h.note(69, true);
+		h.record(9600);
+		CHECK(peak(h.record(4800)) > 0.15, "the last patch plays on");
+		h.note(69, false);
+	}
+
+	// the project, reopened without a window
+	const auto saved = h.save();
+	std::fprintf(stderr, "the project holds %zu KB\n", saved.size() / 1024);
+	TestHost other(bundle, kind);
+	other.input = 0.25f;
+	CHECK(other.load(saved));
+	other.start();
+	const char *name = synth ? "Bright" : "Feedback";
+	for (int i = 0; i < 400 && other.paramNamed(name) < 0; ++i) other.idle(), pump(0.02);
+	CHECK(other.paramNamed(name) == h.paramNamed(name), "%s is on another macro", name);
+	pump(0.2);
+	other.idle();
+	if (synth) other.note(69, true);
+	other.record(9600);
+	const auto x = other.record(9600);
+	if (synth) CHECK(std::abs(peak(x) - 0.2) < 0.02 && std::abs(frequency(x) - 880) < 10, "peak %f, %f Hz", peak(x), frequency(x));
+	else CHECK(peak(x) > 0.01);
+	auto broken = saved;
+	broken.resize(broken.size() / 2);
+	CHECK(!other.load(broken), "half a project is refused");
+
+	gui->destroy(h.plugin);
+	testwindow::close(parent);
+	h.stop();
+	other.stop();
+	std::error_code ec;
+	fs::remove_all(home, ec);
+	checkAudioAllocations();
+	std::fprintf(stderr, "ok\n");
+	std::fflush(stderr);
+	std::_Exit(0);
+}

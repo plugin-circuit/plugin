@@ -47,6 +47,11 @@ struct MacroMap {
 
 	// First kNumMacros automatable inner parameters, full range, named after the parameter.
 	static MacroMap autoMap(const std::vector<ParamInfo> &params);
+
+	// The same plugin with other parameters (a patch compiled again): a parameter keeps its macro, so the DAW's
+	// automation stays with it. New ones take unused macros, then those whose parameters are gone: a line commented
+	// out for a moment gets its macro back. A map the user made gets no new parameters.
+	MacroMap follow(const std::vector<ParamInfo> &params) const;
 };
 
 } // namespace plugincircuit

@@ -137,6 +137,8 @@ PluginCircuitPlugin::PluginCircuitPlugin(const clap_host *host, bool instrument)
 			return reinterpret_cast<const clap_event_header *>(b->storage.data() + b->offsets[i]);
 		},
 	};
+	takeoverIn_.list = innerIn_.list;
+	takeoverIn_.list.ctx = &takeoverIn_;
 	innerOut_ = clap_output_events{.ctx = this, .try_push = &PluginCircuitPlugin::innerOutTryPush};
 	for (auto &v : macroValues_) v.store(0);
 	ownedMacros_ = std::make_unique<MacroMap>();
@@ -170,6 +172,8 @@ bool PluginCircuitPlugin::init() {
 	dawNotes_.reset(256);
 	innerIn_.storage.reserve(1 << 16);
 	innerIn_.offsets.reserve(4096);
+	takeoverIn_.storage.reserve((1 << 16) + 16 * 128 * sizeof(clap_event_note));
+	takeoverIn_.offsets.reserve(4096 + 16 * 128);
 	return true;
 }
 
@@ -191,6 +195,7 @@ bool PluginCircuitPlugin::activate(double sampleRate, uint32_t minFrames, uint32
 	sampleRate_ = sampleRate;
 	minFrames_ = minFrames;
 	maxFrames_ = maxFrames;
+	for (auto &channel : fade_) channel.assign(maxFrames, 0.0f);
 	if (current_ && !current_->inner->activate(sampleRate, minFrames, maxFrames))
 		setStatus(Status::Error, "inner plugin failed to activate");
 	active_ = true;
@@ -223,6 +228,7 @@ void PluginCircuitPlugin::stopProcessing() {
 		audioStarted_->started = false;
 	}
 	audioStarted_ = nullptr;
+	held_.clear();
 	unlockInner();
 	processing_ = false;
 }
@@ -300,6 +306,7 @@ void PluginCircuitPlugin::translateEvents(const clap_input_events *in, Slot *slo
 		clap_event_note n{{sizeof(n), 0, CLAP_CORE_EVENT_SPACE_ID, uint16_t(ui.kind == UiEvent::NoteOn ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0},
 		                  -1, 0, 0, int16_t(ui.id), ui.value};
 		innerIn_.push(&n.header);
+		held_.apply(*noteOf(&n.header));
 	}
 	if (!in) return;
 	auto count = in->size(in);
@@ -314,6 +321,7 @@ void PluginCircuitPlugin::translateEvents(const clap_input_events *in, Slot *slo
 			continue; // macros aren't modulatable yet; gestures go from a plugin to its host, never back
 		} else {
 			if (showDawNotes_.load(std::memory_order_relaxed)) noteForKeyboard(h);
+			if (const auto n = noteOf(h)) held_.apply(*n);
 			innerIn_.push(h); // notes, note expressions, MIDI, transport
 		}
 	}
@@ -431,17 +439,31 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 		return CLAP_PROCESS_CONTINUE;
 	}
 
-	Slot *slot = current_;
+	Slot *slot = current_, *leaving = nullptr;
 	if (slot != audioStarted_) {
-		if (audioStarted_ && audioStarted_->started) {
-			audioStarted_->inner->stopProcessing();
-			audioStarted_->started = false;
-		}
+		if (audioStarted_ && audioStarted_->started) leaving = audioStarted_;
 		audioStarted_ = slot;
 	}
+	auto leave = [&] {
+		leaving->inner->stopProcessing();
+		leaving->started = false;
+		leaving = nullptr;
+	};
 	if (slot && !slot->started && slot->inner->isActive()) slot->started = slot->inner->startProcessing();
+	if (leaving && !(slot && slot->started && slot->patch && leaving->patch && p->audio_outputs_count)) leave();
 
+	takeoverIn_.clear();
+	if (leaving) held_.each([&](int channel, int key, float velocity) {
+			const auto on = noteEvent(channel, key, velocity);
+			takeoverIn_.push(&on.header);
+		});
 	translateEvents(p->in_events, slot, map, true, true);
+	if (leaving)
+		for (uint32_t i = 0, n = innerIn_.list.size(&innerIn_.list); i < n; ++i) takeoverIn_.push(innerIn_.list.get(&innerIn_.list, i));
+	if (p->transport) {
+		songPlays_.store(p->transport->flags & CLAP_TRANSPORT_IS_PLAYING, std::memory_order_relaxed);
+		songTempo_.store(p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO ? p->transport->tempo : 0, std::memory_order_relaxed);
+	}
 	clap_process_status status = CLAP_PROCESS_CONTINUE; // the WCLAP's status (its tail / sleep), when it ran
 	if (!slot || !slot->started || p->audio_outputs_count == 0) {
 		passThrough(p);
@@ -453,8 +475,21 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 			in = p->audio_inputs[0].data32;
 			inChannels = p->audio_inputs[0].channel_count;
 		}
+		const auto *transport = transportFor(p);
+		float *const fade[] = {fade_[0].data(), fade_[1].data()};
+		if (leaving) { // first: the DAW may give us one buffer for input and output
+			const clap_output_events nowhere{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
+			leaving->inner->process(in, inChannels, fade, 2, p->frames_count, p->steady_time, transport, &innerIn_.list, &nowhere);
+		}
 		status = slot->inner->process(in, inChannels, out.data32, out.channel_count, p->frames_count, p->steady_time,
-		                              transportFor(p), &innerIn_.list, &innerOut_);
+		                              transport, leaving ? &takeoverIn_.list : &innerIn_.list, &innerOut_);
+		if (leaving) {
+			const float step = 1.0f / float(std::max(p->frames_count, 1u));
+			for (uint32_t c = 0; c < std::min(out.channel_count, 2u); ++c)
+				for (uint32_t i = 0; i < p->frames_count; ++i) out.data32[c][i] += (fade[c][i] - out.data32[c][i]) * (1 - float(i + 1) * step);
+			leave();
+		}
+		if (slot->patch) finishPatchBlock(out.data32, out.channel_count, p->frames_count);
 		if (status == CLAP_PROCESS_ERROR) status = CLAP_PROCESS_CONTINUE; // the WCLAP's error isn't the DAW's to handle
 		if (tailDirty_.exchange(false, std::memory_order_relaxed)) {
 			tailSamples_.store(slot->inner->tail(), std::memory_order_relaxed);
@@ -593,6 +628,7 @@ bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
 	std::vector<uint8_t> bytes;
 	if (!current_ && missingState_) {
 		auto kept = *missingState_; // a plugin we couldn't load: keep its state untouched
+		kept.patch.draft = patch_.draft;
 		kept.instance = instance_;
 		bytes = encodeState(kept);
 	} else {
@@ -614,6 +650,8 @@ bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
 		s.macros = *macros_.load();
 		for (uint32_t i = 0; i < kNumMacros; ++i) s.macroValues[i] = macroValues_[i].load();
 		s.instance = instance_;
+		s.patch = patch_;
+		if (!patchLoaded()) s.patch.module.reset();
 		bytes = encodeState(s);
 	}
 	size_t written = 0;
@@ -641,6 +679,11 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 		return false;
 	}
 	setInstance(state->instance); // ours, whatever happens to the plugin
+	const bool samePatch = patchLoaded() && state->patch.module && patch_.module && *state->patch.module == *patch_.module;
+	patch_ = state->patch;
+	patchError_.clear();
+	nextPatch_.reset(); // it belongs to the state before this one
+	++patchRevision_;
 	if (state->empty()) {
 		uiUnload();
 		publishMacros(state->macros);
@@ -650,7 +693,8 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 		return true;
 	}
 	// same plugin already loaded: apply in place
-	if (current_ && current_->inner->pluginId() == state->pluginId && current_->meta.moduleSha256 == state->moduleSha256) {
+	if (samePatch || (current_ && !current_->patch && !state->patch.module && current_->inner->pluginId() == state->pluginId &&
+	                  current_->meta.moduleSha256 == state->moduleSha256)) {
 		applyHostState(*current_->inner, *state);
 		if (auto *table = paramTable()) refreshParamValues(*table, *current_->inner); // the state changed them
 		return true;
@@ -658,6 +702,9 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 	LoadJob job;
 	job.pluginId = state->pluginId;
 	job.sha256 = state->packageSha256;
+	job.patch = state->patch.module;
+	job.patchSource = state->patch.source;
+	job.patchName = state->patch.name;
 	job.state = std::move(*state);
 	startLoad(std::move(job));
 	return true;
@@ -727,18 +774,39 @@ std::string PluginCircuitPlugin::moduleError() const {
 
 void PluginCircuitPlugin::startLoad(LoadJob job) {
 	if (loading_.exchange(true)) {
+		if (job.patch) {
+			nextPatch_ = std::move(job); // only the newest code matters
+			return;
+		}
 		if (hostLog_) hostLog_->log(host_, CLAP_LOG_WARNING, "Plugin Circuit: a load is already running");
 		loading_ = true;
 		return;
 	}
 	if (loadThread_.joinable()) loadThread_.join();
 	missingState_.reset();
-	setStatus(Status::Fetching, job.pluginId);
+	setStatus(job.patch ? Status::Compiling : Status::Fetching, job.patch ? job.patchName : job.pluginId);
 	downloadProgress_ = 0;
 	loadThread_ = std::thread([this, job = std::move(job)]() mutable {
 		auto result = std::make_unique<LoadJob>(std::move(job));
 		std::string error;
 		CatalogPlugin meta;
+		if (result->patch) {
+			meta.name = result->patchName;
+			result->module = WclapLibrary::openModule(*result->patch, error);
+			result->error = error;
+			if (result->module) {
+				const auto descriptors = result->module->descriptors();
+				if (descriptors.empty()) result->module.reset(), result->error = "The compiled patch holds no plugin";
+				else result->pluginId = meta.id = descriptors[0].id;
+			}
+			result->meta = meta;
+			{
+				std::lock_guard<std::mutex> lock(jobMutex_);
+				finishedJob_ = std::move(result);
+			}
+			host_->request_callback(host_);
+			return;
+		}
 		// 1. metadata (catalog first; offline falls back to the local cache)
 		if (auto fetched = Catalog::fetchPlugin(result->pluginId, error)) {
 			meta = *fetched;
@@ -842,9 +910,36 @@ InnerHostCallbacks PluginCircuitPlugin::makeInnerCallbacks() {
 	return cb;
 }
 
+// A patch compiled again: what the user turned stays, what they left at its default follows the code.
+static void keepValues(const ParamTable &before, InnerPlugin &inner) {
+	std::vector<clap_event_param_value> events;
+	for (const auto &p : inner.params()) {
+		const int i = before.indexOf(p.id);
+		if (i < 0 || (p.flags & CLAP_PARAM_IS_READONLY)) continue;
+		const auto &was = before.info(size_t(i));
+		const double value = before.value(size_t(i));
+		if (std::abs(value - was.defaultValue) <= 1e-6 * std::abs(was.maxValue - was.minValue)) continue;
+		events.push_back({{sizeof(clap_event_param_value), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, p.id, nullptr, -1, -1, -1, -1,
+		                  std::clamp(value, p.minValue, p.maxValue)});
+	}
+	if (events.empty()) return;
+	const clap_input_events in{&events, [](const clap_input_events *l) { return uint32_t(static_cast<decltype(events) *>(l->ctx)->size()); },
+	                           [](const clap_input_events *l, uint32_t i) -> const clap_event_header * {
+		                           return &(*static_cast<decltype(events) *>(l->ctx))[i].header;
+	                           }};
+	const clap_output_events out{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
+	inner.paramsFlush(&in, &out);
+}
+
 void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	loading_ = false;
 	installedAt_ = {}; // the load may have added a package
+	auto failPatch = [&](const std::string &why) { // what plays goes on playing
+		patchError_ = why;
+		if (job->state) missingState_ = std::move(job->state);
+		setStatus(current_ ? Status::Ready : Status::Error, current_ ? current_->meta.name : why);
+	};
+	if (job->patch && !job->module) return failPatch(job->error);
 	if (!job->module) {
 		if (job->state) missingState_ = std::move(job->state); // keep the session's data
 		setStatus(job->missing ? Status::Missing : Status::Error, job->error);
@@ -852,12 +947,17 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	}
 	std::string error;
 	auto inner = InnerPlugin::create(job->module, job->pluginId, makeInnerCallbacks(), error);
+	if (!inner && job->patch) return failPatch(error);
 	if (!inner) {
 		if (job->state) missingState_ = std::move(job->state);
 		setStatus(Status::Error, error);
 		return;
 	}
+	const ParamTable *before = job->patch && !job->state && patchLoaded() ? paramTable() : nullptr;
+	const uint32_t latencyBefore = latencyGet();
+	if (before) keepValues(*before, *inner);
 	if (active_ && !inner->activate(sampleRate_, minFrames_, maxFrames_)) {
+		if (job->patch) return failPatch("The patch couldn't start");
 		setStatus(Status::Error, "activate failed");
 		return;
 	}
@@ -865,6 +965,7 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	slot->meta = job->meta;
 	slot->inUse = std::move(job->inUse);
 	slot->inner = std::move(inner);
+	slot->patch = job->patch != nullptr;
 
 	buildParamTable(*slot); // the plugin's parameters, read once
 	auto *table = slot->params.load(std::memory_order_relaxed);
@@ -872,7 +973,7 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 		applyHostState(*slot->inner, *job->state);
 		refreshParamValues(*table, *slot->inner); // the state changed them
 	} else {
-		auto map = MacroMap::autoMap(table->infos());
+		auto map = before ? macros_.load()->follow(table->infos()) : MacroMap::autoMap(table->infos());
 		for (uint32_t i = 0; i < kNumMacros; ++i) {
 			double v = map.macros[i].defaultValue;
 			if (map.macros[i].targets.size() == 1) {
@@ -885,15 +986,21 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	}
 	tailSamples_.store(slot->inner->tail(), std::memory_order_relaxed);
 	tailNotify_.store(true, std::memory_order_relaxed);
+	if (job->patch) {
+		patch_.source = job->patchSource;
+		patch_.name = job->patchName;
+		patch_.module = job->patch;
+		patchError_.clear();
+	}
 	swapIn(std::move(slot));
 	setStatus(Status::Ready, job->meta.name);
 	if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
-	if (hostLatency_ && active_) host_->request_restart(host_); // latency may have changed
+	if (hostLatency_ && active_ && !(before && latencyGet() == latencyBefore)) host_->request_restart(host_); // latency may have changed
 	markDirty();
 }
 
 void PluginCircuitPlugin::swapIn(std::unique_ptr<Slot> slot) {
-	uiAllNotesOff(); // the old plugin is going: don't leave the new one with notes nobody releases
+	if (!(slot->patch && patchLoaded())) uiAllNotesOff(); // the old plugin is going: don't leave the new one with notes nobody releases
 	if (editor_) editor_->innerWillChange();
 	Slot *old = current_;
 	lockInner();
@@ -954,6 +1061,11 @@ void PluginCircuitPlugin::housekeeping() {
 	if (job) {
 		if (loadThread_.joinable()) loadThread_.join();
 		finishLoad(std::move(job));
+		if (nextPatch_) {
+			auto next = std::move(*nextPatch_);
+			nextPatch_.reset();
+			startLoad(std::move(next));
+		}
 	}
 	// free retired slots once the audio thread has let go of them
 	bool audioIdle = !processing_.load();

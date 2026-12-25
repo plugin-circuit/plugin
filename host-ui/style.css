@@ -106,6 +106,9 @@ button.icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; s
 button.icon.small { width: 26px; height: 26px; }
 body:not(.has-plugin) #unload, body:not(.has-plugin) #openCatalog { display: none; }
 body:not([data-view="browse"]) #refreshCatalog, body.offline #refreshCatalog { display: none; }
+body.has-patch #openCatalog, body.has-patch .tabs [data-view="plugin"] { display: none; }
+#viewBuild { overflow: hidden; }
+#builder { display: block; width: 100%; height: 100%; border: 0; }
 body:not(.accepts-notes) #kbdToggle { display: none; }
 body:not(.own-transport) #transportToggle { display: none; }
 #transportToggle .stop, #transportToggle[aria-pressed="true"] .play { display: none; }
@@ -121,6 +124,7 @@ body[data-view="plugin"] .view[data-view="plugin"],
 body[data-view="macros"] .view[data-view="macros"],
 body[data-view="params"] .view[data-view="params"],
 body[data-view="browse"] .view[data-view="browse"],
+body[data-view="build"] .view[data-view="build"],
 body[data-view="settings"] .view[data-view="settings"] { display: block; }
 #settingsBtn[aria-pressed="true"] { color: var(--c-bg); background: var(--c-text); }
 
@@ -253,9 +257,10 @@ body.offline #offline { display: block; }
 
 /* ---- overlays ---- */
 .overlay { position: absolute; inset: 0; display: none; place-items: center; z-index: 4; background: color-mix(in srgb, var(--c-bg) 96%, transparent); }
-body.loading #overlay { display: grid; }
+/* the Build view says itself how its patch is doing */
+body.loading:not([data-view="build"]) #overlay { display: grid; }
 /* not over Browse or Settings: "Choose another" leads there */
-body.missing:not([data-view="browse"]):not([data-view="settings"]) #missing { display: grid; }
+body.missing:not([data-view="browse"]):not([data-view="settings"]):not([data-view="build"]) #missing { display: grid; }
 .loader { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 300px; text-align: center; }
 .loader.card { align-items: flex-start; text-align: left; margin: 0; }
 .loader-title { font: 500 30px/1.1 var(--f-display); letter-spacing: var(--tr-display); }

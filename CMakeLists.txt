@@ -89,6 +89,32 @@ plugincircuit_embed_resources(
 	FILES ${HOST_UI_FILES})
 endif()
 
+# --- the Build view's page and the Faust compiler: the breadboard repo's ui/ -------------------------------------------
+if (PLUGINCIRCUIT_BUILD_PLUGIN)
+	set(PLUGINCIRCUIT_BREADBOARD_DIR "" CACHE PATH "Use this checkout of the breadboard repo instead of the pinned one")
+	if (PLUGINCIRCUIT_BREADBOARD_DIR)
+		set(BREADBOARD_DIR ${PLUGINCIRCUIT_BREADBOARD_DIR})
+	else()
+		FetchContent_Declare(breadboard
+			GIT_REPOSITORY https://github.com/plugin-circuit/breadboard
+			GIT_TAG 632b77b07a6706a821922d7f9e86c11bde8cee56
+			SOURCE_SUBDIR do-not-add) # it builds on this repo: only its files are used
+		FetchContent_MakeAvailable(breadboard)
+		set(BREADBOARD_DIR ${breadboard_SOURCE_DIR})
+	endif()
+	find_program(BUN_EXECUTABLE bun REQUIRED)
+	set(BUILDER_UI ${CMAKE_CURRENT_BINARY_DIR}/builder-ui)
+	file(GLOB_RECURSE BUILDER_UI_SOURCES CONFIGURE_DEPENDS ${BREADBOARD_DIR}/ui/src/* ${BREADBOARD_DIR}/ui/examples/*)
+	add_custom_command(OUTPUT ${BUILDER_UI}/index.html
+		COMMAND ${BUN_EXECUTABLE} install --frozen-lockfile
+		COMMAND ${BUN_EXECUTABLE} build.ts ${BUILDER_UI}
+		WORKING_DIRECTORY ${BREADBOARD_DIR}/ui
+		DEPENDS ${BUILDER_UI_SOURCES} ${BREADBOARD_DIR}/ui/build.ts ${BREADBOARD_DIR}/ui/package.json ${BREADBOARD_DIR}/ui/bun.lock
+		COMMENT "Building the Build view's page"
+		VERBATIM)
+	add_custom_target(builder-ui DEPENDS ${BUILDER_UI}/index.html)
+endif()
+
 # --- tanh-net (vendored from tanh-lib): platform-native HTTPS + SHA-256 ---------------
 set(TANH_NET_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net)
 add_library(tanh-net STATIC ${TANH_NET_DIR}/src/HttpClient.cpp ${TANH_NET_DIR}/src/Sha256.cpp)
@@ -143,9 +169,12 @@ add_library(plugincircuit-impl STATIC
 	src/plugin/Factory.cpp
 	src/plugin/PluginCircuitPlugin.cpp
 	src/plugin/PluginApi.cpp
+	src/plugin/PluginBuild.cpp
 	src/plugin/Macros.cpp
 	src/plugin/StateCodec.cpp
+	src/gui/BuilderFiles.cpp
 	src/gui/EditorCore.cpp
+	${BREADBOARD_DIR}/src/Platform.cpp
 	${CMAKE_CURRENT_BINARY_DIR}/generated/HostUiResources.cpp)
 if (APPLE)
 	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_mac.mm)
@@ -160,6 +189,9 @@ else()
 endif()
 target_link_libraries(plugincircuit-impl PUBLIC plugincircuit-core clap)
 target_include_directories(plugincircuit-impl PRIVATE ${clap-wrapper_SOURCE_DIR}/include)
+target_include_directories(plugincircuit-impl PRIVATE ${BREADBOARD_DIR}/src) # Platform.h
+target_compile_definitions(plugincircuit-impl PRIVATE BREADBOARD_RESOURCES="PluginCircuit.resources")
+target_link_libraries(plugincircuit-impl PUBLIC ${CMAKE_DL_LIBS})
 target_compile_definitions(plugincircuit-impl PUBLIC PLUGINCIRCUIT_VERSION="${PROJECT_VERSION}")
 if (APPLE)
 	target_link_libraries(plugincircuit-impl PUBLIC "-framework Cocoa" "-framework WebKit" "-framework QuartzCore")
@@ -203,6 +235,24 @@ if (APPLE)
 			VERBATIM)
 	endforeach()
 endif()
+
+foreach(format clap vst3 auv2 standalone standalone_fx)
+	set(target PluginCircuit_${format})
+	if (NOT TARGET ${target})
+		continue()
+	endif()
+	add_dependencies(${target} builder-ui)
+	if (APPLE)
+		set(resources $<TARGET_FILE_DIR:${target}>/../Resources/breadboard) # Platform.cpp's name for it
+	else()
+		set(resources $<TARGET_FILE_DIR:${target}>/PluginCircuit.resources)
+	endif()
+	add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${BUILDER_UI} ${resources} VERBATIM)
+	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${BUILDER_UI}/index.html)
+	if (APPLE) # the linker's signature doesn't cover what was added: DAWs may refuse the bundle
+		add_custom_command(TARGET ${target} POST_BUILD COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../.. VERBATIM)
+	endif()
+endforeach()
 
 endif()
 
@@ -390,3 +440,31 @@ if (WIN32) # plugincircuit.lib would clash with the CLAP's import library Plugin
 endif()
 add_executable(plugincircuit-render examples/render.c)
 target_link_libraries(plugincircuit-render PRIVATE plugincircuit plugincircuit-core)
+
+if (PLUGINCIRCUIT_BUILD_PLUGIN)
+	# the Build view in our window, with the breadboard repo's test host: never shown, no audio device
+	add_executable(plugincircuit-build-view-test tests/build_view_test.cpp)
+	target_include_directories(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests ${CHOC_DIR})
+	target_link_libraries(plugincircuit-build-view-test PRIVATE clap)
+	target_compile_definitions(plugincircuit-build-view-test PRIVATE TEST_BINARY="PluginCircuit" TEST_PLUGIN_ID="studio.plugincircuit.host.")
+	if (APPLE)
+		target_sources(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests/TestWindow_mac.mm)
+		set_source_files_properties(${BREADBOARD_DIR}/tests/TestWindow_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+		target_link_libraries(plugincircuit-build-view-test PRIVATE "-framework Cocoa" "-framework WebKit")
+		set(clap_under_test ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.clap)
+	elseif (WIN32)
+		target_sources(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests/TestWindow_win.cpp)
+		set(clap_under_test $<TARGET_FILE:PluginCircuit_clap>)
+	else()
+		target_sources(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests/TestWindow_linux.cpp)
+		target_link_libraries(plugincircuit-build-view-test PRIVATE PkgConfig::PLUGINCIRCUIT_GTK ${CMAKE_DL_LIBS})
+		set(clap_under_test $<TARGET_FILE:PluginCircuit_clap>)
+	endif()
+	add_dependencies(plugincircuit-build-view-test PluginCircuit_clap)
+	foreach(kind synth fx)
+		add_test(NAME build-view-${kind} COMMAND ${window_test_display} $<TARGET_FILE:plugincircuit-build-view-test>
+			${clap_under_test} ${kind} ${BREADBOARD_DIR}/tests/patches ${CMAKE_BINARY_DIR}/build-view-${kind}.png)
+		set_tests_properties(build-view-${kind} PROPERTIES TIMEOUT 90 ENVIRONMENT
+			"BREADBOARD_TEST_BUN=${BUN_EXECUTABLE};BREADBOARD_TEST_DEVTOOLS=${BREADBOARD_DIR}/tests/devtools.ts")
+	endforeach()
+endif()

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="PLUGINCIRCUIT_TOKEN">
 <title>Plugin Circuit</title>
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/style.css">
@@ -29,6 +30,7 @@
     <button role="tab" data-view="plugin">Plugin</button>
     <button role="tab" data-view="macros">Macros</button>
     <button role="tab" data-view="params">Params</button>
+    <button role="tab" data-view="build" title="Write your own plugin and hear it live (⌘5)">Build</button>
   </nav>
   <div class="actions">
     <button class="icon" id="settingsBtn" title="Settings" aria-pressed="false">
@@ -149,6 +151,11 @@
         <button role="tab" data-tab="advanced">Advanced</button>
       </nav>
     </div>
+  </section>
+
+  <!-- Build: the breadboard repo's page, one origin with ours; it loads when the view opens for the first time -->
+  <section class="view" data-view="build" id="viewBuild">
+    <iframe id="builder" title="Build your own plugin"></iframe>
   </section>
 
   <section class="view" data-view="browse" id="viewBrowse">

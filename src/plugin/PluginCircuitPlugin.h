@@ -16,6 +16,7 @@
 #include "core/ParamTable.h"
 #include "plugin/Gestures.h"
 #include "plugin/Macros.h"
+#include "plugin/Notes.h"
 #include "plugin/StateCodec.h"
 
 #include <choc/containers/choc_SingleReaderSingleWriterFIFO.h>
@@ -52,6 +53,11 @@ public:
 	void registerApi(Api &api);
 	void uiLoad(const std::string &pluginId, const std::string &sha256);
 	void uiUnload();
+	// The Build view (src/plugin/PluginBuild.cpp): its page writes and compiles a patch, which loads like any plugin.
+	choc::value::Value buildRequest(const std::string &command, const choc::value::ValueView &args);
+	bool patchLoaded() const { return current_ && current_->patch; }
+	bool hasDraft() const { return !patch_.draft.empty(); }
+	void showSound(bool on) { showSound_.store(on, std::memory_order_relaxed); } // the page draws it
 	// A value from our UI for a macro (normalized) or an inner parameter, with its gesture phase (docs/MESSAGING.md).
 	void uiEdit(bool macro, uint32_t id, double value, Phase phase);
 	void uiNote(int16_t key, double velocity, bool on); // on-screen keyboard
@@ -92,12 +98,15 @@ private:
 		std::atomic<ParamTable *> params{nullptr};
 		std::unique_ptr<ParamTable> ownedParams;
 		std::atomic<bool> started{false}; // inner start_processing done (audio thread)
+		bool patch = false;               // from the Build view, not the catalog
 	};
 	enum class Status { Empty, Fetching, Downloading, Compiling, Ready, Missing, Error };
 
 	struct LoadJob {
 		std::string pluginId, sha256;
 		std::optional<HostState> state; // apply after load
+		std::shared_ptr<const std::vector<uint8_t>> patch; // the module of a patch: nothing to fetch
+		std::string patchSource, patchName;
 		// results
 		std::shared_ptr<WclapModule> module;
 		CatalogPlugin meta;
@@ -145,6 +154,10 @@ private:
 	void startLoad(LoadJob job);
 	void finishLoad(std::unique_ptr<LoadJob> job);
 	void swapIn(std::unique_ptr<Slot> slot);
+	void loadPatch(std::string source, std::string name, std::vector<uint8_t> module);
+	std::vector<size_t> patchControls() const; // the loaded patch's parameters a user can turn, as table indices
+	choc::value::Value pollBuild(const choc::value::ValueView &args);
+	choc::value::Value describeInterface() const;
 	void publishMacros(MacroMap map);
 	void applyHostState(InnerPlugin &inner, const HostState &state);
 	InnerHostCallbacks makeInnerCallbacks();
@@ -192,6 +205,26 @@ private:
 	std::unique_ptr<Slot> owned_;  // owns current_
 	std::vector<std::unique_ptr<Slot>> retiredSlots_;
 	std::optional<HostState> missingState_; // state of a plugin that couldn't load: saved back unchanged
+
+	// the Build view, main thread
+	PatchState patch_;            // source, name and module: what was compiled last and loaded
+	std::string patchError_;
+	uint64_t patchRevision_ = 1;  // the DAW loaded a state: the page shows its code
+	std::optional<LoadJob> nextPatch_; // compiled while another load ran: the newest
+
+	// A patch taking over from another: for one block both play, crossfaded, and keys held down play on in the new one.
+	NoteTable held_;                            // audio thread
+	std::array<std::vector<float>, 2> fade_;    // allocated in activate()
+	void finishPatchBlock(float *const *out, uint32_t channels, uint32_t frames);
+	// the newest output, mono, for the page's live view. Written over without waiting: a picture may hold a few
+	// samples that are newer than the rest.
+	static constexpr uint32_t kScope = 2048;
+	std::array<std::atomic<float>, 2 * kScope> scope_{};
+	std::atomic<uint32_t> scopeAt_{0}; // samples written so far
+	std::array<std::atomic<float>, 2> peak_{};
+	std::atomic<bool> showSound_{false};
+	std::atomic<bool> songPlays_{false};
+	std::atomic<double> songTempo_{0}; // 0: the DAW didn't say
 
 	// macros
 	std::atomic<MacroMap *> macros_{nullptr};
@@ -321,7 +354,7 @@ private:
 		clap_input_events list;
 		void clear() { storage.clear(); offsets.clear(); }
 		void push(const clap_event_header *e);
-	} innerIn_;
+	} innerIn_, takeoverIn_; // takeoverIn_: the held keys, then innerIn_
 	const clap_output_events *outerOut_ = nullptr; // valid during process
 	clap_output_events innerOut_;
 	static bool innerOutTryPush(const clap_output_events *list, const clap_event_header *event);

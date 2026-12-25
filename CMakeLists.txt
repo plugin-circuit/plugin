@@ -51,12 +51,14 @@ FetchContent_Declare(wclap-bridge
 	GIT_SUBMODULES_RECURSE ON
 	UPDATE_DISCONNECTED ON
 	SOURCE_SUBDIR do-not-add) # added manually below, after clap-wrapper
-# an existing build folder moving to another bridge: git refuses while our patch (below) is in the submodule
+# an existing build folder moving to another bridge: git needs the commit, and refuses while our patch (below) is in
+# the submodule
 set(old_bridge ${FETCHCONTENT_BASE_DIR}/wclap-bridge-src)
 if (EXISTS ${old_bridge}/modules/wclap-cpp/.git)
 	execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${old_bridge} OUTPUT_VARIABLE old_bridge_tag
 		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 	if (NOT old_bridge_tag STREQUAL WCLAP_BRIDGE_TAG)
+		execute_process(COMMAND git fetch --quiet origin WORKING_DIRECTORY ${old_bridge}) # UPDATE_DISCONNECTED won't
 		execute_process(COMMAND git apply --reverse ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/wclap-cpp-msvc-scoped.patch
 			WORKING_DIRECTORY ${old_bridge}/modules/wclap-cpp OUTPUT_QUIET ERROR_QUIET)
 	endif()

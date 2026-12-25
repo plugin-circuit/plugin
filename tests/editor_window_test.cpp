@@ -313,7 +313,19 @@ int main(int argc, char **argv) {
 	open();
 	settle("open again");
 	check("open again");
-	close();
+	// some hosts destroy their window, and ours in it, before they tell the plugin
+	closeWindow();
+	gui->hide(plugin);
+	gui->destroy(plugin);
+	run(0.5);
+	std::fprintf(stderr, "closed after its window\n");
+	open();
+	settle("open a third time");
+	closeWindow();
+	run(0.5); // and the plugin's timers go on meanwhile
+	gui->destroy(plugin);
+	run(0.5);
+	std::fprintf(stderr, "closed long after its window\n");
 	plugin->destroy(plugin);
 	CHECK(timers.empty(), "%zu timers are left", timers.size());
 	std::puts("ok");

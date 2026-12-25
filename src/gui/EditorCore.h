@@ -33,7 +33,7 @@ public:
 	static std::unique_ptr<EditorCore> make(PluginCircuitPlugin &plugin); // per platform
 
 	bool create();
-	void shutdown(); // before destruction, while the platform part still exists
+	virtual void shutdown(); // before destruction, while the platform part still exists
 
 	// --- for Editor ---
 	layout::Size adjust(layout::Size proposed);

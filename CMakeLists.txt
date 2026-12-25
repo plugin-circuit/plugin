@@ -42,14 +42,25 @@ if (PLUGINCIRCUIT_WASMTIME_LIB)
 endif()
 
 # --- wclap-bridge (Wasmtime-based WCLAP -> native CLAP) -------------------------------
+set(WCLAP_BRIDGE_TAG fa36d8286d73fb046a62990a0d2e8d1725897669)
 FetchContent_Declare(wclap-bridge
 	# Our fork: upstream WebCLAP/wclap-bridge plus our fixes, one commit each, on the plugin-circuit branch (its
 	# webview-gui submodule points at our webview-gui fork). See docs/UPSTREAM.md.
 	GIT_REPOSITORY https://github.com/plugin-circuit/wclap-bridge
-	GIT_TAG fc2dcfc18c162149caea4257bbe834de12d37dd5
+	GIT_TAG ${WCLAP_BRIDGE_TAG}
 	GIT_SUBMODULES_RECURSE ON
 	UPDATE_DISCONNECTED ON
 	SOURCE_SUBDIR do-not-add) # added manually below, after clap-wrapper
+# an existing build folder moving to another bridge: git refuses while our patch (below) is in the submodule
+set(old_bridge ${FETCHCONTENT_BASE_DIR}/wclap-bridge-src)
+if (EXISTS ${old_bridge}/modules/wclap-cpp/.git)
+	execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${old_bridge} OUTPUT_VARIABLE old_bridge_tag
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+	if (NOT old_bridge_tag STREQUAL WCLAP_BRIDGE_TAG)
+		execute_process(COMMAND git apply --reverse ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/wclap-cpp-msvc-scoped.patch
+			WORKING_DIRECTORY ${old_bridge}/modules/wclap-cpp OUTPUT_QUIET ERROR_QUIET)
+	endif()
+endif()
 FetchContent_MakeAvailable(wclap-bridge)
 # wclap-cpp (a bridge submodule, upstream WebCLAP) fix for MSVC, applied once: see cmake/patches/
 set(WCLAP_CPP_DIR ${wclap-bridge_SOURCE_DIR}/modules/wclap-cpp)

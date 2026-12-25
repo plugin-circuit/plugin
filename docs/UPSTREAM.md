@@ -47,6 +47,13 @@ its fork first, then the bridge fork's submodule pointer is bumped in a commit o
 | `f33cd85` | Point the `webview-gui` submodule at `637f38c` (downloads, links, dialogs on macOS). | |
 | `c913ef3` | Point the `webview-gui` submodule at `7047041` (a page origin per plugin on macOS). | |
 | `fc2dcfc` | Point the `webview-gui` submodule at `d83b455` (pointer lock on macOS). | |
+| `f670e68` | A threaded WCLAP that exports `wclap_thread_attach` and its siblings runs `process` on a second WebAssembly instance over the same shared memory, so the main thread's calls and the audio never share a stack. Without the exports nothing changes. | Threaded plugins built with circuit-forge or Breadboard |
+| `89b71f7` | A threaded test WCLAP and a multi-instance harness for it (`test-plugins/`). | |
+| `adfa077` | Host callbacks look up their plugin wait-free (an array of atomic pointers) instead of through a `shared_mutex`. | |
+| `099482f` | No call lock on an attached audio instance: only its plugin calls it, never concurrently. | |
+| `36fda01` | The event list's mutex stays off an attached plugin's audio path; its flush while active runs on the audio instance. | |
+| `a43ef78` | An attached plugin gets a fixed audio arena at `activate`, sized from its ports: the audio path never locks, allocates or grows it. | |
+| `fa36d82` | RealtimeSanitizer check of the attached audio path in the harness. | |
 
 ## webview-gui commits (macOS backend, `apple-osx.h`)
 

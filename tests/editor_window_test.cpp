@@ -288,9 +288,19 @@ int main(int argc, char **argv) {
 		closeWindow();
 	};
 
+	// a big plugin compiles first, and WebView2's first start on a machine takes several seconds
+	auto settle = [&](const char *when) {
+		const auto start = std::chrono::steady_clock::now();
+		auto drawn = [&] {
+			const auto picture = pixels();
+			return hosted() && colours(picture, 0, 56) > 4 && colours(picture, 56, int(h)) > 4;
+		};
+		for (int i = 0; i < 60 && !drawn(); ++i) run(0.5);
+		std::fprintf(stderr, "%s: drawn after %.1f s\n", when, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+		run(1);
+	};
 	open();
-	for (int i = 0; i < 40 && !hosted(); ++i) run(0.5); // a big plugin compiles first
-	run(3);
+	settle("open");
 	check("open");
 	resize(1100, 760);
 	run(1);
@@ -301,7 +311,7 @@ int main(int argc, char **argv) {
 	close();
 	run(0.3);
 	open();
-	run(3);
+	settle("open again");
 	check("open again");
 	close();
 	plugin->destroy(plugin);

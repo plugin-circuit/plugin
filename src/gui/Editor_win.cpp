@@ -127,6 +127,10 @@ public:
 		else requestSize(width, height);
 	}
 	void askForSize(uint32_t w, uint32_t h) { requestSize(w, h); }
+	void zoomAgain() {
+		KillTimer(container, kZoomTimer);
+		layout();
+	}
 
 protected:
 	HWND container = nullptr, holder = nullptr;
@@ -219,10 +223,6 @@ protected:
 			else SetTimer(container, kZoomTimer, 50, nullptr); // again once it has started
 		}
 		placing = false;
-	}
-	void zoomAgain() {
-		KillTimer(container, kZoomTimer);
-		layout();
 	}
 
 	bool innerIsZoomableWebview() override {

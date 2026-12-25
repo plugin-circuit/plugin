@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
 		CHECK(bridgelog::read(bridgelog::end() - 1, m) && m == "n69");
 		bridgelog::writeForTest(std::string(2000, 'x').c_str());
 		CHECK(bridgelog::read(bridgelog::end() - 1, m) && m.size() == 479);
+		bridgelog::writeForTest(std::string(100, 'a').c_str()); // the reader may start before the writers: not the long one above
 		std::vector<std::thread> writers;
 		std::atomic<bool> bad{false};
 		for (int t = 0; t < 4; ++t)
@@ -65,8 +66,8 @@ int main(int argc, char **argv) {
 		std::thread reader([&] { // what it reads is whole: one letter, 100 of them
 			for (int i = 0; i < 20000; ++i) {
 				std::string r;
-				if (bridgelog::read(bridgelog::end() - 1, r) && r.size() != 0 && (r.size() != 100 || r.find_first_not_of(r[0]) != std::string::npos))
-					bad = true;
+				if (bridgelog::read(bridgelog::end() - 1, r) && r.size() != 0 && (r.size() != 100 || r.find_first_not_of(r[0]) != std::string::npos) && !bad.exchange(true))
+					std::printf("read %zu characters: %s\n", r.size(), r.c_str());
 			}
 		});
 		for (auto &w : writers) w.join();

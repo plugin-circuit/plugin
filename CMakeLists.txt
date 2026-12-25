@@ -327,9 +327,12 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN AND NOT APPLE)
 	add_dependencies(plugincircuit-editor-window-test PluginCircuit_clap)
 	if (TARGET test-wclaps)
 		add_dependencies(plugincircuit-editor-window-test test-wclaps)
-		add_test(NAME editor-window COMMAND ${window_test_display} $<TARGET_FILE:plugincircuit-editor-window-test> $<TARGET_FILE:PluginCircuit_clap>
-			${TEST_WCLAPS_DIR}/dist/test-gain.wclap.tar.gz studio.plugincircuit.test.gain ${CMAKE_BINARY_DIR}/editor-window)
-		set_tests_properties(editor-window PROPERTIES TIMEOUT 90 ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/window-home")
+		# the two ways a WCLAP names its page: a path in the bundle, a file: address
+		foreach(name gain param-events)
+			add_test(NAME editor-window-${name} COMMAND ${window_test_display} $<TARGET_FILE:plugincircuit-editor-window-test> $<TARGET_FILE:PluginCircuit_clap>
+				${TEST_WCLAPS_DIR}/dist/test-${name}.wclap.tar.gz studio.plugincircuit.test.${name} ${CMAKE_BINARY_DIR}/editor-window-${name})
+			set_tests_properties(editor-window-${name} PROPERTIES TIMEOUT 90 ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/window-home-${name}")
+		endforeach()
 	endif()
 endif()
 if (PLUGINCIRCUIT_BUILD_PLUGIN AND APPLE)

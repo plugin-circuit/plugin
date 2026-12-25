@@ -507,7 +507,11 @@ static const clap_plugin_gui_t guiExt = {
 
 static int32_t webview_get_uri(const clap_plugin_t *p, char *uri, uint32_t cap) {
 	(void)p;
+#if defined(TEST_PARAM_EVENTS)
+	static const char start[] = "file:///plugin.wclap/ui/index.html"; // the other form, as Breadboard's exports use
+#else
 	static const char start[] = "/ui/index.html";
+#endif
 	if (uri && cap) rt_strncpy(uri, start, cap);
 	return (int32_t)sizeof(start); // length including the terminator
 }

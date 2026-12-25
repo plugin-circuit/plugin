@@ -63,7 +63,7 @@ jobs:
           name: PluginCircuit-${{ matrix.name }}
           path: |
             build/plugins/
-            build/editor-window.ppm
+            build/editor-window-*.ppm
           retention-days: 14
       # a crash on Windows prints nothing: rerun one WCLAP test under cdb for the stack
       - name: crash stack (Windows)

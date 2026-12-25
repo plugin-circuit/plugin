@@ -54,6 +54,8 @@ its fork first, then the bridge fork's submodule pointer is bumped in a commit o
 | `36fda01` | The event list's mutex stays off an attached plugin's audio path; its flush while active runs on the audio instance. | |
 | `a43ef78` | An attached plugin gets a fixed audio arena at `activate`, sized from its ports: the audio path never locks, allocates or grows it. | |
 | `fa36d82` | RealtimeSanitizer check of the attached audio path in the harness. | |
+| `2758137` | Bundle files are found on Linux and Windows: a request path is split as text (as a native path `//` made it absolute and Windows added a drive letter). Paths given to the bridge are UTF-8 on every platform. | every hosted GUI served from its bundle, outside macOS |
+| `458a3c6` | Point the `webview-gui` submodule at `d6e6375` (the window on Linux and Windows). | |
 
 ## webview-gui commits (macOS backend, `apple-osx.h`)
 
@@ -65,6 +67,13 @@ its fork first, then the bridge fork's submodule pointer is bumped in a commit o
 | `637f38c` | Downloads (`<a download>`, blob URLs, responses the page can't show) become a `WKDownload` saved where the user picks in an `NSSavePanel` (a navigation delegate, macOS 11.3+); http(s)/mailto links to other sites, `target="_blank"` and `window.open` open in the default browser (the GUI page stays); `alert`, `confirm` and `prompt` are native `NSAlert` dialogs. Without these WebKit dropped downloads and new windows and returned from dialogs at once. Tested with the web-features test WCLAP (ctest `webview-features`, `docs/WCLAP_FEATURES.md`). | Spiral303's Export MIDI and Polarity's preset export did nothing; Polarity's license link opened nothing |
 | `7047041` | Each plugin's page has its own origin, `webview-gui://<plugin id>/` (the CLAP helper passes the plugin id, made a valid hostname; `WebviewGui::create` takes an origin host; the scheme handler skips it), so plugins no longer share `localStorage` and the like. The CHOC backend (Windows, Linux) accepts the host and ignores it for now. What pages stored under the old shared origin isn't visible any more. | every plugin page shared one origin (`webview-gui://`): a page could read or overwrite another plugin's storage |
 | `d83b455` | Grant pointer lock: the UI delegate implements WebKit's private `_webViewDidRequestPointerLock:completionHandler:` (WKUIDelegatePrivate, macOS 10.14.4+) and answers yes; without it WebKit refuses every request (`UIDelegate.mm`). Private API: if WebKit stops calling it, requests are refused as before. Checked by hand with a real click (`pointerLock: locked`). | Slide, MNO, coopiano: endless knob drags fell back to plain drags |
+
+## webview-gui commits (CHOC backend, `choc.h`)
+
+| Commit | Fix | Exposed by |
+| --- | --- | --- |
+| `1366ebc` | Linux: a `GtkPlug` in the host's plain X11 window, with the keyboard focus taken on a click. Windows: the message binding is made once WebView2 is ready (CHOC refuses it before, silently). Both: the message, menu and scroll bar behaviour of the macOS backend. | no hosted GUI could talk to its plugin on Windows; black windows on Linux |
+| `d6e6375` | An absolute start path no longer reaches the resource getter as `//path`. | Breadboard's exports: a page named by a `file:` address stayed blank |
 
 Known bridge limitation, worked around in Plugin Circuit rather than fixed: the host `thread-check` extension, when
 offered, is called from the bridge's audio-thread instance and traps there (out-of-bounds table access). The inner

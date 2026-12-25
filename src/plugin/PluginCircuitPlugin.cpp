@@ -83,9 +83,17 @@ struct PluginGlue {
 			if (s->editor_) return true;
 			s->editor_ = std::make_unique<Editor>(*s);
 			if (!s->editor_->create()) { s->editor_.reset(); return false; }
+#if defined(__linux__) // the host's loop doesn't run the window's events: without a timer nothing would ever be drawn
+			if (!s->hostTimer_ || !s->hostTimer_->register_timer(s->host_, 16, &s->editorTimer_)) {
+				s->editorTimer_ = CLAP_INVALID_ID;
+				s->editor_.reset();
+				return false;
+			}
+#endif
 			return true;
 		},
 		.destroy = [](const clap_plugin *p) {
+			self(p)->stopEditorTimer();
 			self(p)->editor_.reset();
 			self(p)->gestures_.requestCloseUi(); // a drag can't end without its page
 		},
@@ -563,7 +571,16 @@ void PluginCircuitPlugin::onTimer(clap_id timerId) {
 		housekeeping();
 		return;
 	}
+	if (timerId == editorTimer_) {
+		if (editor_) editor_->pump();
+		return;
+	}
 	if (current_) current_->inner->onTimer(timerId);
+}
+
+void PluginCircuitPlugin::stopEditorTimer() {
+	if (editorTimer_ != CLAP_INVALID_ID) hostTimer_->unregister_timer(host_, editorTimer_);
+	editorTimer_ = CLAP_INVALID_ID;
 }
 
 void PluginCircuitPlugin::onMainThread() {
@@ -769,7 +786,7 @@ void PluginCircuitPlugin::startLoad(LoadJob job) {
 				PackageCache::markUsed(meta.sha256);
 				Catalog::writeMeta(meta.sha256, meta);
 				setStatus(Status::Compiling, meta.name);
-				result->module = WclapLibrary::open(dir.string(), Paths::pluginData(meta.packageId.empty() ? meta.id : meta.packageId).string(), error);
+				result->module = WclapLibrary::open(utf8(dir), utf8(Paths::pluginData(meta.packageId.empty() ? meta.id : meta.packageId)), error);
 				if (!result->module) result->error = error;
 			}
 		}

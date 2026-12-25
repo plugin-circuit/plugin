@@ -2,7 +2,7 @@ name: build_test
 
 # Build and test on every push and pull request, with plugin-circuit/ci-actions (pinned).
 # macOS: everything (the plugin formats, the test WCLAPs, all tests but the GUI ones).
-# Windows: the plugin (CLAP, VST3, standalone), the test WCLAPs (the runner's preinstalled LLVM) and the non-GUI tests.
+# Windows and Linux: the plugin (CLAP, VST3, standalone), the test WCLAPs and all tests, our window included.
 
 on:
   workflow_dispatch:
@@ -29,12 +29,19 @@ jobs:
             os: macos-15
             llvm: "true"
             args: ""
+          - name: Linux-x86_64
+            os: ubuntu-24.04
+            llvm: "true"
+            args: ""
           - name: Windows-x86_64
             os: windows-2022
             llvm: "false"
             args: ""
     steps:
       - uses: actions/checkout@v4
+      - name: system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libasound2-dev libpulse-dev xvfb
       - uses: plugin-circuit/ci-actions/setup-build-tools@v0.1.2
         with:
           LLVM: ${{ matrix.llvm }}
@@ -43,18 +50,20 @@ jobs:
         with:
           BUILD_TYPE: RelWithDebInfo
           CMAKE_BUILD_ARGS: ${{ matrix.args }}
-          KEEP_GOING: ${{ startsWith(matrix.name, 'Windows') }} # while porting: every Windows error in one run
-      # GUI tests (label gui) need a window session; they run locally for now
+          KEEP_GOING: ${{ !startsWith(matrix.name, 'macOS') }} # every error of the ports in one run
+      # macOS's GUI tests (label gui) need a window session; they run locally for now
       - uses: plugin-circuit/ci-actions/cmake-test@v0.1.2
         with:
           EXCLUDE_LABELS: gui
-      # the Windows plugins and apps, to try on a real machine (no installer or signing yet: docs/WINDOWS.md W8)
-      - name: upload Windows build
-        if: startsWith(matrix.name, 'Windows')
+      # the plugins and apps, to try on a real machine (no installer or signing yet: docs/WINDOWS.md W8)
+      - name: upload the build
+        if: "!cancelled() && runner.os != 'macOS'"
         uses: actions/upload-artifact@v4
         with:
           name: PluginCircuit-${{ matrix.name }}
-          path: build/plugins/
+          path: |
+            build/plugins/
+            build/editor-window.ppm
           retention-days: 14
       # a crash on Windows prints nothing: rerun one WCLAP test under cdb for the stack
       - name: crash stack (Windows)

@@ -89,7 +89,7 @@ bool plugincircuit_fetch(const char *pluginId, const char *sha256, plugincircuit
 		return false;
 	}
 	if (!meta.id.empty()) Catalog::writeMeta(sha, meta);
-	auto s = dir.string();
+	auto s = utf8(dir);
 	if (!outDir || s.size() + 1 > outDirCapacity) {
 		setError(error, errorCapacity, "out_dir too small");
 		return false;
@@ -104,17 +104,17 @@ plugincircuit_module *plugincircuit_open(const char *bundleDir, char *error, siz
 	// Same data dir as the host plugin: keyed by package id (catalog meta), else by the package's sha256 dir.
 	std::string key;
 	std::error_code ec;
-	auto rel = fs::relative(fs::weakly_canonical(bundleDir, ec), fs::weakly_canonical(Paths::packages(), ec), ec);
+	auto rel = fs::relative(fs::weakly_canonical(fromUtf8(bundleDir), ec), fs::weakly_canonical(Paths::packages(), ec), ec);
 	if (!ec && !rel.empty() && *rel.begin() != "..") {
-		const auto sha = rel.begin()->string();
+		const auto sha = utf8(*rel.begin());
 		for (auto &p : Catalog::installedPlugins())
 			if (p.sha256 == sha) key = p.packageId.empty() ? p.id : p.packageId;
 		if (key.empty()) key = sha;
 	} else {
-		key = fs::path(bundleDir).filename().string(); // outside the cache: a local bundle
+		key = utf8(fromUtf8(bundleDir).filename()); // outside the cache: a local bundle
 	}
 	auto dataDir = Paths::pluginData(key);
-	auto module = WclapLibrary::open(bundleDir, dataDir.string(), err);
+	auto module = WclapLibrary::open(bundleDir, utf8(dataDir), err);
 	if (!module) {
 		setError(error, errorCapacity, err);
 		return nullptr;

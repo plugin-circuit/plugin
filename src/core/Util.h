@@ -5,11 +5,20 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace plugincircuit {
 
 namespace fs = std::filesystem;
+
+// Paths as UTF-8 text, for wclap-bridge, Wasmtime and people. fs::path::string() would be in the user's code page on
+// Windows, and throws for names that page doesn't have.
+inline std::string utf8(const fs::path &path) {
+	const auto s = path.u8string();
+	return {reinterpret_cast<const char *>(s.data()), s.size()};
+}
+inline fs::path fromUtf8(std::string_view text) { return fs::path(std::u8string(reinterpret_cast<const char8_t *>(text.data()), text.size())); }
 
 // --- SHA-256 ---------------------------------------------------------------------------
 std::string sha256Hex(const void *data, size_t size);

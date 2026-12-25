@@ -73,11 +73,11 @@ std::shared_ptr<WclapModule> WclapLibrary::open(const std::string &bundleDir, co
 	std::string presets, cache, var;
 	if (!dataDir.empty()) {
 		std::error_code ec;
-		fs::path d(dataDir);
+		const fs::path d = fromUtf8(dataDir);
 		for (auto sub : {"presets", "cache", "var"}) fs::create_directories(d / sub, ec);
-		presets = (d / "presets").string();
-		cache = (d / "cache").string();
-		var = (d / "var").string();
+		presets = utf8(d / "presets");
+		cache = utf8(d / "cache");
+		var = utf8(d / "var");
 	}
 
 	void *handle = dataDir.empty() ? wclap_open(bundleDir.c_str())

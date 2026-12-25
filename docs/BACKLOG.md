@@ -25,31 +25,24 @@ in upstream code are listed in `UPSTREAM.md`.
 
 ## Platforms (Windows, Linux)
 
-Everything below is macOS-only or unverified today. Order: what blocks a Windows build first. The full plan, with
-the editor port and the rest: [WINDOWS.md](WINDOWS.md). The WCLAP features we don't support yet on either platform
-(export/download, clipboard, links, storage, preset discovery, ...): [WCLAP_FEATURES.md](WCLAP_FEATURES.md).
+The plugin (CLAP, VST3, standalone apps) builds and shows its window on macOS, Windows and Linux; CI builds and tests
+all three (`tests/editor_window_test.cpp` opens the window with a hosted GUI on Windows and Linux). None of it has run
+in a real Windows or Linux DAW yet. The Windows plan: [WINDOWS.md](WINDOWS.md). The WCLAP features we don't support yet
+on any platform (export/download, clipboard, links, storage, preset discovery, ...): [WCLAP_FEATURES.md](WCLAP_FEATURES.md).
 
-1. **Editor.** `src/gui/Editor.mm` is macOS-only and compiled unconditionally, so the plugin doesn't build on Windows
-   or Linux. Needed: `Editor_win.cpp` (child HWND + CHOC's WebView2 view), later Linux (X11 + WebKitGTK). With it, the
-   macOS-only parts of the editor need equivalents: layout from the real bounds (the resize fix), the hosted GUI's
-   background color sampling (no white flash), forwarding note keys from a focused plugin GUI to the on-screen
-   keyboard (an `NSEvent` monitor today).
-2. **Data folder.** `Paths::root()` is always `$HOME/Library/Application Support/Plugin Circuit` (the macOS path).
-   Windows: `%APPDATA%\Plugin Circuit` (`SHGetKnownFolderPath(FOLDERID_RoamingAppData)`); Linux:
-   `$XDG_DATA_HOME/plugin-circuit` (default `~/.local/share`). Covers the package cache, compiled-code cache,
-   `settings.json`, per-plugin data.
-3. **webview-gui's CHOC backend** (Windows, Linux) still has the bugs fixed only in the macOS backend:
-   messages to the page without `event.source` (Surge XT's presets would fail), the base64 fallback's length bug,
-   non-binary page messages forwarded, and no context-menu / scroll-bar policy (WebView2 shows its browser menu by
-   default). Fix: one shared init script for both backends so they can't drift again; per-platform native parts
-   stay separate. Verify there: file pickers, `alert`/`confirm`, downloads (WebView2 / WebKitGTK should handle them
-   by default; not checked).
-4. **Package in-use lock on Windows.** `PackageCache::InUse` is a no-op there (`LockFileEx` / `UnlockFileEx` on
-   `<package>/.lock`), so a loaded plugin's package can be deleted from the settings page.
-5. **Linux webviews:** an embedded CHOC webview is reported to render black on some systems; needs checking.
-6. **Tests and CI.** The editor resize GUI test is macOS-only (`tests/editor_resize_test.mm`); no Windows / Linux
-   CI for the plugin. Add build + unit-test jobs (editor-layout, dropout-concealer, main-thread-block) for both, and a
-   GUI test once the editors exist.
+How the window works on Linux (`src/gui/Editor_linux.cpp`): a `GtkPlug` inside the host's X11 window. DAWs don't speak
+XEmbed, so we map the plug and take the keyboard ourselves, and the host's 16 ms CLAP timer runs GTK's events. Hosts
+without `clap.timer-support` can't show it. Wayland-only hosts aren't supported (CLAP has no embedding there).
+
+Open on Windows and Linux:
+
+1. The hosted GUI's background colour sampling (no white flash) and forwarding note keys from a focused plugin GUI to
+   the on-screen keyboard are macOS-only (an `NSEvent` monitor).
+2. webview-gui's CHOC backend: file pickers, `alert`/`confirm`, downloads and pointer lock are unchecked; every
+   plugin's page shares one origin (macOS: one each).
+3. Windows: per-monitor DPI and CLAP's `set_scale`; fixed-size webview GUIs aren't zoomed (Linux and macOS do).
+4. Linux: clap-wrapper gives every standalone app the id `org.gtk.example`, so a second app opens in the first one, and
+   names the VST3's folder `x86_64-linux` on ARM too.
 
 Already portable (no work expected): the bridge's non-blocking audio lock and dropout concealment (`cpuRelax` covers
 x86 and ARM; `steady_clock` is QueryPerformanceCounter on Windows), the cache logic apart from the lock, settings,

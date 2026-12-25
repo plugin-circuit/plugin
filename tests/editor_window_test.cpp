@@ -1,0 +1,312 @@
+// The editor in a plain window of the system, as a DAW gives it. On Linux that is X11 without GTK: only the plugin's own
+// timers run GTK's events.
+// It must show our page and the hosted WCLAP's own GUI, follow the host's size, and open again after closing.
+// [xvfb-run] plugincircuit-editor-window-test <PluginCircuit.clap> <bundle.wclap.tar.gz> <plugin id> <pictures' prefix>
+#include <clap/clap.h>
+
+#if defined(_WIN32)
+#	define NOMINMAX
+#	include <windows.h>
+#	include <objbase.h>
+#else
+#	include <X11/Xlib.h>
+#	include <X11/Xutil.h>
+#	include <dlfcn.h>
+#endif
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#define CHECK(ok, ...)                                                                                                 \
+	do {                                                                                                               \
+		if (!(ok)) {                                                                                                   \
+			std::fprintf(stderr, "FAILED %s:%d: %s  ", __FILE__, __LINE__, #ok);                                       \
+			std::fprintf(stderr, "" __VA_ARGS__);                                                                      \
+			std::fprintf(stderr, "\n");                                                                                \
+			std::_Exit(1);                                                                                             \
+		}                                                                                                              \
+	} while (0)
+
+static const clap_plugin *plugin;
+static bool callback = false;
+static std::set<clap_id> timers;
+static uint32_t askedW = 0, askedH = 0;
+
+struct Child {
+	int x = 0, y = 0, w = 0, h = 0;
+	bool visible = false;
+};
+struct Pixels { // of the screen, or of what the window draws
+	int w = 0, h = 0;
+	std::vector<uint32_t> data;
+};
+
+#if defined(_WIN32)
+static HWND window = nullptr;
+static const char *const kApi = CLAP_WINDOW_API_WIN32;
+
+static void setVariable(const char *name, const std::string &value) { _putenv_s(name, value.c_str()); }
+static void startWindows() { OleInitialize(nullptr); }
+static void events() {
+	for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) {
+		TranslateMessage(&m);
+		DispatchMessageW(&m);
+	}
+}
+static void openWindow(uint32_t w, uint32_t h, clap_window &out) {
+	WNDCLASSW kind{};
+	kind.lpfnWndProc = DefWindowProcW;
+	kind.hInstance = GetModuleHandleW(nullptr);
+	kind.lpszClassName = L"PluginCircuitTestHost";
+	RegisterClassW(&kind);
+	window = CreateWindowW(kind.lpszClassName, L"test", WS_POPUP, 0, 0, int(w), int(h), nullptr, nullptr, kind.hInstance, nullptr);
+	ShowWindow(window, SW_SHOWNOACTIVATE);
+	out.win32 = window;
+}
+static void resizeWindow(uint32_t w, uint32_t h) { SetWindowPos(window, nullptr, 0, 0, int(w), int(h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
+static void closeWindow() { DestroyWindow(window); }
+static std::vector<HWND> childrenOf(HWND of) {
+	std::vector<HWND> out;
+	for (HWND c = GetWindow(of, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) out.push_back(c);
+	return out;
+}
+static Child info(HWND h) {
+	RECT r{};
+	GetWindowRect(h, &r);
+	POINT at{r.left, r.top};
+	ScreenToClient(GetParent(h), &at);
+	return {at.x, at.y, int(r.right - r.left), int(r.bottom - r.top), IsWindowVisible(h) != 0};
+}
+static Pixels pixels() {
+	RECT r{};
+	GetClientRect(window, &r);
+	Pixels out{int(r.right), int(r.bottom), {}};
+	out.data.resize(size_t(out.w) * size_t(out.h));
+	HDC screen = GetDC(nullptr), memory = CreateCompatibleDC(screen);
+	HBITMAP bitmap = CreateCompatibleBitmap(screen, out.w, out.h);
+	const auto before = SelectObject(memory, bitmap);
+	PrintWindow(window, memory, PW_CLIENTONLY | 2 /* PW_RENDERFULLCONTENT: what the GPU draws, too */);
+	SelectObject(memory, before);
+	BITMAPINFO format{};
+	format.bmiHeader = {sizeof(BITMAPINFOHEADER), out.w, -out.h, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+	GetDIBits(memory, bitmap, 0, UINT(out.h), out.data.data(), &format, DIB_RGB_COLORS);
+	DeleteObject(bitmap);
+	DeleteDC(memory);
+	ReleaseDC(nullptr, screen);
+	return out;
+}
+static const clap_plugin_entry *load(const char *file) {
+	HMODULE lib = LoadLibraryA(file);
+	CHECK(lib, "error %lu", GetLastError());
+	return reinterpret_cast<const clap_plugin_entry *>(GetProcAddress(lib, "clap_entry"));
+}
+#else
+static Display *display;
+static ::Window window;
+static const char *const kApi = CLAP_WINDOW_API_X11;
+
+static void setVariable(const char *name, const std::string &value) { setenv(name, value.c_str(), 1); }
+static void startWindows() {
+	display = XOpenDisplay(nullptr);
+	CHECK(display, "no X display: use xvfb-run");
+	XSetErrorHandler([](Display *, XErrorEvent *e) { // ours; GTK installs its own when it starts
+		std::fprintf(stderr, "X error %d for request %d\n", e->error_code, e->request_code);
+		return 0;
+	});
+}
+static void events() {
+	for (XEvent e; XPending(display);) XNextEvent(display, &e);
+}
+static void openWindow(uint32_t w, uint32_t h, clap_window &out) {
+	window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, w, h, 0, 0, 0);
+	XMapWindow(display, window);
+	XSync(display, False);
+	out.x11 = window;
+}
+static void resizeWindow(uint32_t w, uint32_t h) {
+	XResizeWindow(display, window, w, h);
+	XSync(display, False);
+}
+static void closeWindow() {
+	XDestroyWindow(display, window);
+	XSync(display, False);
+}
+static std::vector<::Window> childrenOf(::Window of) {
+	::Window root, parent, *list = nullptr;
+	unsigned n = 0;
+	XQueryTree(display, of, &root, &parent, &list, &n);
+	std::vector<::Window> out(list, list + n);
+	if (list) XFree(list);
+	return out;
+}
+static Child info(::Window h) {
+	XWindowAttributes a{};
+	XGetWindowAttributes(display, h, &a);
+	return {a.x, a.y, a.width, a.height, a.map_state == IsViewable};
+}
+static Pixels pixels() {
+	const auto size = info(window);
+	XImage *image = XGetImage(display, window, 0, 0, unsigned(size.w), unsigned(size.h), AllPlanes, ZPixmap);
+	CHECK(image);
+	Pixels out{size.w, size.h, {}};
+	for (int y = 0; y < size.h; ++y)
+		for (int x = 0; x < size.w; ++x) out.data.push_back(uint32_t(XGetPixel(image, x, y)));
+	XDestroyImage(image);
+	return out;
+}
+static const clap_plugin_entry *load(const char *file) {
+	void *lib = dlopen(file, RTLD_NOW);
+	CHECK(lib, "%s", dlerror());
+	return static_cast<const clap_plugin_entry *>(dlsym(lib, "clap_entry"));
+}
+#endif
+
+static void pump(double seconds) {
+	auto *timer = (const clap_plugin_timer_support *)plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT);
+	const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+	while (std::chrono::steady_clock::now() < end) {
+		events();
+		if (std::exchange(callback, false)) plugin->on_main_thread(plugin);
+		for (auto id : std::set<clap_id>(timers)) timer->on_timer(plugin, id);
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+}
+
+// the number of colours between two heights: a view that draws nothing has one
+static size_t colours(const Pixels &p, int top, int bottom) {
+	std::set<uint32_t> seen;
+	for (int y = top; y < std::min(bottom, p.h); y += 2)
+		for (int x = 0; x < p.w; x += 2) seen.insert(p.data[size_t(y) * size_t(p.w) + size_t(x)] & 0xffffff);
+	return seen.size();
+}
+
+// for a look at it: a PPM picture
+static void write(const Pixels &p, const std::string &file) {
+	if (FILE *f = std::fopen(file.c_str(), "wb")) {
+		std::fprintf(f, "P6 %d %d 255\n", p.w, p.h);
+		for (auto c : p.data) std::fputc(int(c >> 16 & 255), f), std::fputc(int(c >> 8 & 255), f), std::fputc(int(c & 255), f);
+		std::fclose(f);
+	}
+}
+
+int main(int argc, char **argv) {
+	CHECK(argc == 5);
+	startWindows();
+	const std::string pictures = argv[4];
+	setVariable("PLUGINCIRCUIT_AUTOLOAD_ARCHIVE", argv[2]);
+	setVariable("PLUGINCIRCUIT_AUTOLOAD", argv[3]);
+
+	auto *entry = load(argv[1]);
+	CHECK(entry && entry->init(argv[1]));
+
+	static const clap_host_timer_support hostTimers = {
+		.register_timer = [](const clap_host *, uint32_t, clap_id *id) {
+			static clap_id next = 1;
+			timers.insert(*id = next++);
+			return true;
+		},
+		.unregister_timer = [](const clap_host *, clap_id id) { return timers.erase(id) > 0; },
+	};
+	static const clap_host_gui hostGui = {
+		.resize_hints_changed = [](const clap_host *) {},
+		.request_resize = [](const clap_host *, uint32_t w, uint32_t h) { // answered later, as REAPER does
+			askedW = w, askedH = h;
+			return true;
+		},
+		.request_show = [](const clap_host *) { return false; },
+		.request_hide = [](const clap_host *) { return false; },
+		.closed = [](const clap_host *, bool) {},
+	};
+	static const clap_host host = {CLAP_VERSION_INIT, nullptr, "window test", "", "", "1",
+	                               [](const clap_host *, const char *id) -> const void * {
+		                               if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &hostTimers;
+		                               if (!std::strcmp(id, CLAP_EXT_GUI)) return &hostGui;
+		                               return nullptr;
+	                               },
+	                               [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *) { callback = true; }};
+	auto *factory = (const clap_plugin_factory *)entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
+	const auto *descriptor = factory->get_plugin_descriptor(factory, 0);
+	plugin = factory->create_plugin(factory, &host, descriptor->id);
+	CHECK(plugin && plugin->init(plugin));
+	auto *gui = (const clap_plugin_gui *)plugin->get_extension(plugin, CLAP_EXT_GUI);
+	CHECK(gui->is_api_supported(plugin, kApi, false));
+
+	uint32_t w = 0, h = 0;
+	auto resize = [&](uint32_t toW, uint32_t toH) {
+		gui->adjust_size(plugin, &toW, &toH);
+		resizeWindow(toW, toH);
+		CHECK(gui->set_size(plugin, toW, toH));
+		w = toW, h = toH;
+	};
+	auto run = [&](double seconds) {
+		for (int i = 0; i < seconds * 10; ++i) {
+			pump(0.1);
+			if (askedW) resize(std::exchange(askedW, 0), askedH);
+		}
+	};
+	// the hosted plugin's window: in a window of ours that starts below the header
+	auto hosted = [] {
+		for (auto container : childrenOf(window))
+			for (auto holder : childrenOf(container)) {
+				if (info(holder).y != 56 || !info(holder).visible) continue;
+				for (auto view : childrenOf(holder))
+					if (const auto a = info(view); a.visible && a.w > 50 && a.h > 50) return true;
+			}
+		return false;
+	};
+	auto check = [&](const char *when) {
+		const auto children = childrenOf(window);
+		CHECK(children.size() == 1, "%s: %zu windows", when, children.size());
+		const auto a = info(children[0]);
+		const auto picture = pixels();
+		write(picture, pictures + ".ppm");
+		const size_t header = colours(picture, 0, 56), inner = colours(picture, 56, int(h));
+		std::fprintf(stderr, "%s: %ux%u, colours: header %zu, plugin %zu\n", when, w, h, header, inner);
+		CHECK(a.visible, "%s", when);
+		CHECK(a.x == 0 && a.y == 0 && uint32_t(a.w) == w && uint32_t(a.h) == h, "%s: %dx%d in %ux%u", when, a.w, a.h, w, h);
+		CHECK(header > 4, "%s: our page is empty", when);
+		CHECK(hosted(), "%s: the hosted plugin has no window", when);
+		CHECK(inner > 4, "%s: the hosted plugin is empty", when);
+	};
+	auto open = [&] {
+		CHECK(gui->create(plugin, kApi, false) && gui->get_size(plugin, &w, &h));
+		clap_window parent{};
+		parent.api = kApi;
+		openWindow(w, h, parent);
+		CHECK(gui->set_parent(plugin, &parent) && gui->show(plugin));
+	};
+	auto close = [&] {
+		gui->destroy(plugin);
+		closeWindow();
+	};
+
+	open();
+	for (int i = 0; i < 40 && !hosted(); ++i) run(0.5); // a big plugin compiles first
+	run(3);
+	check("open");
+	resize(1100, 760);
+	run(1);
+	check("larger");
+	resize(800, 520);
+	run(1);
+	check("smaller");
+	close();
+	run(0.3);
+	open();
+	run(3);
+	check("open again");
+	close();
+	plugin->destroy(plugin);
+	CHECK(timers.empty(), "%zu timers are left", timers.size());
+	std::puts("ok");
+	std::fflush(stdout);
+	std::_Exit(0);
+}

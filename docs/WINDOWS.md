@@ -1,10 +1,9 @@
 # Windows: the plugin, the SDK and the WCLAP features we don't support yet
 
-Status: W1 done, W2 mostly done, W3 started: the plugin (CLAP, VST3, standalone apps) builds on Windows and 13 tests pass in CI, untested on a real machine yet (2026-11-19). CI (`.github/workflows/build_test.yml`, with the shared actions in
+Status: W1 and W2 done, W3 mostly done: the plugin (CLAP, VST3, standalone apps) builds on Windows, and CI runs all tests there, the window with a hosted GUI included (`tests/editor_window_test.cpp`); untested on a real machine yet (2026-12-25). CI (`.github/workflows/build_test.yml`, with the shared actions in
 [plugin-circuit/ci-actions](https://github.com/plugin-circuit/ci-actions)) builds the core with MSVC on
 `windows-2022` and runs its 8 tests there (editor-layout, param-table, gestures, api, settings, package-cache,
-catalog-health with WinHTTP, dropout-concealer): green. The plugin target (`PLUGINCIRCUIT_BUILD_PLUGIN=OFF` there)
-waits for W3.
+catalog-health with WinHTTP, dropout-concealer): green.
 
 Fixed for Windows so far: Objective-C enabled only on Apple; MSVC warning flags (`/W3 /utf-8`); sccache with
 embedded debug info (`/Z7`, in ci-actions); `THL_PLATFORM_WINDOWS` for tanh-net's WinHTTP backend; per-platform data
@@ -25,7 +24,7 @@ Paths are relative to the workspace `~/Code/work/plugin-circuit/` (this file is 
 | --- | --- | --- |
 | Plugin core (catalog, cache, inner host) | `plugin/src/core/` | mostly portable; see W2 |
 | Plugin glue (CLAP plugin, params, gestures, API) | `plugin/src/plugin/`, `plugin/src/api/` | portable C++; never compiled with MSVC |
-| Editor | `plugin/src/gui/Editor.mm` (Objective-C++, AppKit) | **macOS only, compiled unconditionally**: the plugin doesn't build on Windows at all |
+| Editor | `plugin/src/gui/EditorCore.cpp`, with `Editor_win.cpp`, `Editor_mac.mm`, `Editor_linux.cpp` | works in CI; DPI and zoom are open |
 | Host UI page | `plugin/host-ui/` (HTML/JS, CHOC webview) | portable; WebView2 differences untested |
 | C SDK | `plugin/src/sdk/PluginCircuitC.cpp` (today's), `libplugincircuit/` (the planned standalone SDK; only ABI versioning so far, tanh conventions: branch on `TANH_OPERATING_SYSTEM`) | `PluginCircuitC.cpp` uses POSIX `setenv` |
 | Bridge | `external/wclap-bridge` (our fork, branch `plugin-circuit`; pinned by `GIT_TAG` in `plugin/CMakeLists.txt`) | upstream builds on Windows; our additions (`realtime-lock.h`, `dropout-concealer.h`) are written portable but never compiled there |
@@ -55,7 +54,7 @@ From the backlog and a grep (verify each; don't assume):
 - [x] `PackageCache` in-use lock is a no-op on Windows (`#if !defined(_WIN32)` around `flock`): `LockFileEx` /
       `UnlockFileEx` on `<package>/.lock`, shared for "in use", exclusive for delete.
 - [x] `PluginCircuitC.cpp`: `setenv` → `_putenv_s` (or pass the cache dir without the environment).
-- [ ] Every `std::filesystem::path` to string conversion: UTF-8 on Windows needs `u8string()` / `path(u8string)`
+- [x] Every `std::filesystem::path` to string conversion: UTF-8 on Windows needs `u8string()` / `path(u8string)`
       (user names with non-ASCII characters break `.string()`).
 - [x] tanh-net: the WinHTTP backend exists (`HttpClient_windows.cpp`); test HTTPS, redirects, proxies, progress.
 - [x] Wasmtime C API for Windows x64: the bridge downloads v39.0.1's `x86_64-windows-c-api.zip`; WCLAPs load, run
@@ -78,7 +77,7 @@ window above it for the inner GUI). macOS passes all GUI tests after the split. 
 uploads `build/plugins/` as an artifact; nobody has opened it on Windows yet. Inner WCLAP GUIs need the webview-gui
 fork's Windows `attach`/`setSize` (commit `c968e26`, not pushed or pinned yet). Open below: DPI, zoom for fixed-size
 webview GUIs, note keys from the inner GUI, the background colour.
-- [ ] Parent: CLAP gives an `HWND`; create a child window, our CHOC WebView (WebView2) for the header and views, and
+- [x] Parent: CLAP gives an `HWND`; create a child window, our CHOC WebView (WebView2) for the header and views, and
       a child host for the WCLAP's own GUI (webview-gui's Windows backend gives it its `HWND`).
 - [ ] Layout and resize: `gui_set_size`, `adjust_size`, host-driven resizes, the keyboard strip growing the window
       (the macOS logic in `requestSize` / `layout`).

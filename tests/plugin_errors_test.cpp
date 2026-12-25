@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
 	const auto bundle = Catalog::installArchive(archive, sha, error);
 	CHECK(!bundle.empty());
 	if (bundle.empty()) return 1;
-	auto module = WclapLibrary::open(bundle.string(), (home / "data").string(), error);
+	auto module = WclapLibrary::open(utf8(bundle), utf8(home / "data"), error);
 	CHECK(module != nullptr);
 	if (!module) return 1;
 	CHECK(module->error().empty());

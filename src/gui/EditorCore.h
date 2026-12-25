@@ -1,7 +1,7 @@
 #pragma once
 // The editor's logic, shared by every platform: the page's API (the `ui` and `app` stores, loading), the views, the
 // inner plugin's GUI and the sizing rules (EditorLayout.h), the 50 ms tick. A platform (Editor_mac.mm,
-// Editor_win.cpp) only provides the windows: a container in the host's parent, our CHOC WebView filling it, and a
+// Editor_win.cpp, Editor_linux.cpp) only provides the windows: a container in the host's parent, our CHOC WebView filling it, and a
 // holder above it for the inner plugin's GUI.
 #include "api/Api.h"
 #include "gui/Editor.h"
@@ -9,6 +9,11 @@
 
 #include <choc/gui/choc_MessageLoop.h>
 #include <choc/gui/choc_WebView.h>
+#if defined(__linux__) // X11's macros, which came with it
+#	undef Bool
+#	undef None
+#	undef Status
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -23,7 +28,7 @@ public:
 	explicit EditorCore(PluginCircuitPlugin &p);
 	virtual ~EditorCore() = default;
 
-	// the platform's CLAP window API (CLAP_WINDOW_API_COCOA, CLAP_WINDOW_API_WIN32)
+	// the platform's CLAP window API (CLAP_WINDOW_API_COCOA, _WIN32, _X11)
 	static const char *windowApi();
 	static std::unique_ptr<EditorCore> make(PluginCircuitPlugin &plugin); // per platform
 
@@ -40,6 +45,7 @@ public:
 	virtual bool setParent(const clap_window *window) = 0;
 	virtual void setVisible(bool visible) = 0;
 	virtual bool setScale(double) { return false; }
+	virtual void pump() {} // Linux: from the host's timer, runs GTK's events
 
 	PluginCircuitPlugin &plugin;
 	uint32_t width = 1000, height = 680; // the size we want (get_size); the layout uses the container's real size
@@ -47,6 +53,7 @@ public:
 protected:
 	// --- the platform part ---------------------------------------------------------------------------------
 	virtual bool createViews() = 0;                   // container and inner holder, with `web`'s view in the container
+	virtual void webGoes() {}                         // just before `web` is destroyed
 	virtual void destroyViews() = 0;                  // after the inner GUI and `web` are gone
 	virtual void *innerParent() = 0;                  // the holder's native handle, for the inner GUI's clap_window
 	virtual bool parented() const = 0;                // the host gave us a parent

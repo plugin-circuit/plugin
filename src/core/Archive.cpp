@@ -78,7 +78,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 
 	std::error_code ec;
 	fs::create_directories(destDir, ec);
-	if (ec) return "can't create " + destDir.string() + ": " + ec.message();
+	if (ec) return "can't create " + utf8(destDir) + ": " + ec.message();
 
 	size_t pos = 0;
 	std::string longName; // GNU 'L' long names and pax 'path'
@@ -129,7 +129,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 			} else if (type == '0' || type == '\0' || type == '7') {
 				fs::create_directories(out.parent_path(), ec);
 				std::ofstream f(out, std::ios::binary);
-				if (!f) return "can't write " + out.string();
+				if (!f) return "can't write " + utf8(out);
 				f.write(reinterpret_cast<const char *>(tar.data() + dataPos), (std::streamsize)size);
 			} // symlinks, devices etc. are skipped on purpose
 		}

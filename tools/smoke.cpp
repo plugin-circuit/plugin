@@ -109,7 +109,7 @@ int main(int argc, char **argv) {
 	}
 
 	auto t0 = std::chrono::steady_clock::now();
-	auto module = WclapLibrary::open(dir.string(), (Paths::root() / "smoke-data").string(), error);
+	auto module = WclapLibrary::open(utf8(dir), utf8(Paths::root() / "smoke-data"), error);
 	double openMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	if (!module) {
 		std::printf("{\"bundle\":\"%s\",\"ok\":false,\"stage\":\"open\",\"error\":%s}\n", input.c_str(),

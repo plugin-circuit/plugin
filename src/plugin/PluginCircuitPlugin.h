@@ -139,6 +139,7 @@ private:
 	bool stateLoad(const clap_istream *stream);
 	uint32_t latencyGet() const;
 	void onTimer(clap_id timerId);
+	void stopEditorTimer();
 
 	// internals
 	void startLoad(LoadJob job);
@@ -174,7 +175,7 @@ private:
 	const clap_host_gui *hostGui_ = nullptr;
 	const clap_host_timer_support *hostTimer_ = nullptr;
 	const clap_host_log *hostLog_ = nullptr;
-	clap_id housekeepingTimer_ = CLAP_INVALID_ID;
+	clap_id housekeepingTimer_ = CLAP_INVALID_ID, editorTimer_ = CLAP_INVALID_ID;
 
 	// audio config
 	bool active_ = false;

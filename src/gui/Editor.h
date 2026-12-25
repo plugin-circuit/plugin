@@ -28,6 +28,7 @@ public:
 	bool setParent(const clap_window *window);
 	bool show();
 	bool hide();
+	void pump(); // Linux: from the host's timer
 
 	// main thread, called by the plugin around inner-plugin swaps
 	void innerWillChange();
@@ -37,7 +38,7 @@ public:
 	static constexpr uint32_t headerHeight = 56;
 
 private:
-	std::unique_ptr<EditorCore> impl; // EditorCore.h: the shared logic; Editor_mac.mm / Editor_win.cpp: the windows
+	std::unique_ptr<EditorCore> impl; // EditorCore.h: the shared logic; Editor_mac.mm, _win.cpp, _linux.cpp: the windows
 };
 
 } // namespace plugincircuit

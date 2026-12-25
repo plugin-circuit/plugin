@@ -167,7 +167,7 @@ std::vector<CatalogPlugin> Catalog::installedPlugins() {
 	std::vector<CatalogPlugin> out;
 	std::error_code ec;
 	for (auto &pkg : fs::directory_iterator(Paths::packages(), ec)) {
-		if (!pkg.is_directory() || pkg.path().filename().string().rfind(".tmp", 0) == 0) continue;
+		if (!pkg.is_directory() || utf8(pkg.path().filename()).rfind(".tmp", 0) == 0) continue;
 		for (auto &meta : fs::directory_iterator(pkg.path() / "meta", ec)) {
 			std::ifstream f(meta.path());
 			std::string text((std::istreambuf_iterator<char>(f)), {});

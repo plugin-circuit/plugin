@@ -161,7 +161,7 @@ void readName(const fs::path &dir, CachedPackage &p) {
 	}
 	// no catalog metadata (a local install): the bundle folder's name
 	for (auto &e : fs::directory_iterator(dir / "bundle", ec)) {
-		p.name = e.path().stem().string();
+		p.name = utf8(e.path().stem());
 		return;
 	}
 }
@@ -172,7 +172,7 @@ std::vector<CachedPackage> PackageCache::list() {
 	std::vector<CachedPackage> out;
 	std::error_code ec;
 	for (auto &e : fs::directory_iterator(Paths::packages(), ec)) {
-		auto sha = e.path().filename().string();
+		auto sha = utf8(e.path().filename());
 		if (!isHexSha(sha) || !e.is_directory(ec)) continue;
 		CachedPackage p;
 		p.sha256 = sha;
@@ -261,12 +261,12 @@ void PackageCache::dropArchives() {
 	std::call_once(once, [] {
 		std::error_code ec;
 		for (auto &e : fs::directory_iterator(Paths::packages(), ec)) {
-			if (!isHexSha(e.path().filename().string())) continue;
+			if (!isHexSha(utf8(e.path().filename()))) continue;
 			fs::remove(e.path() / "bundle.wclap.tar.gz", ec); // the extracted bundle is what's used; the archive can be re-downloaded by its hash
 		}
 		// leftovers of interrupted deletes
 		for (auto &e : fs::directory_iterator(Paths::packages(), ec))
-			if (e.path().filename().string().rfind(".trash-", 0) == 0) fs::remove_all(e.path(), ec);
+			if (utf8(e.path().filename()).rfind(".trash-", 0) == 0) fs::remove_all(e.path(), ec);
 	});
 }
 
@@ -275,7 +275,7 @@ std::string PackageCache::writeCompileCacheConfig() {
 	fs::create_directories(Paths::compiled(), ec);
 	// TOML basic string: escape backslashes (Windows paths) and quotes
 	std::string dir;
-	for (char c : fs::absolute(Paths::compiled(), ec).string()) {
+	for (char c : utf8(fs::absolute(Paths::compiled(), ec))) {
 		if (c == '\\' || c == '"') dir += '\\';
 		dir += c;
 	}
@@ -285,7 +285,7 @@ std::string PackageCache::writeCompileCacheConfig() {
 	     "[cache]\n"
 	     "directory = \"" << dir << "\"\n"
 	     "files-total-size-soft-limit = \"1Gi\"\n";
-	return path.string();
+	return utf8(path);
 }
 
 PackageCache::InUse::InUse(const std::string &sha256) {

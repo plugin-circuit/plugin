@@ -394,6 +394,10 @@ bool EditorCore::create() {
 	options.enableDebugMode = debugUi();
 	options.acceptsFirstMouseClick = true;
 	options.transparentBackground = true;
+	// WebView2 starts asynchronously and refuses to bind before that: here the page hasn't loaded yet on any system
+	options.webviewIsReady = [this](choc::ui::WebView &page) {
+		page.bind("plugincircuitRequest", [this](const choc::value::ValueView &args) -> choc::value::Value { return request(args); });
+	};
 	options.fetchResource = [](const std::string &path) -> std::optional<choc::ui::WebView::Options::Resource> {
 		auto p = path == "/" ? std::string("/index.html") : path;
 		auto q = p.find('?');
@@ -412,7 +416,6 @@ bool EditorCore::create() {
 		return false;
 	}
 	registerApi();
-	web->bind("plugincircuitRequest", [this](const choc::value::ValueView &args) -> choc::value::Value { return request(args); });
 	if (!createViews()) {
 		web.reset();
 		return false;
@@ -439,6 +442,7 @@ void EditorCore::shutdown() {
 	plugin.uiAllNotesOff(); // notes held on the on-screen keyboard die with the editor
 	timer = {};
 	destroyInnerGui();
+	if (web) webGoes();
 	web.reset();
 	destroyViews();
 }
@@ -456,7 +460,8 @@ bool Editor::preferredApi(const char **api, bool *isFloating) {
 	*isFloating = false;
 	return true;
 }
-bool Editor::create() { return impl->create(); }
+bool Editor::create() { return impl && impl->create(); }
+void Editor::pump() { impl->pump(); }
 bool Editor::setScale(double scale) { return impl->setScale(scale); }
 bool Editor::getSize(uint32_t &w, uint32_t &h) {
 	w = impl->width;

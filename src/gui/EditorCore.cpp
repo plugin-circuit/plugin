@@ -90,7 +90,8 @@ void EditorCore::requestSize(uint32_t w, uint32_t h) {
 	width = want.w;
 	height = want.h;
 	if (parented()) {
-		plugin.requestHostResize(width, height);
+		const auto s = sizeForHost();
+		plugin.requestHostResize(s.w, s.h);
 		// a synchronous host has resized us by now; keep get_size truthful if it refused
 		width = actualW();
 		height = actualH();
@@ -120,12 +121,19 @@ layout::Size EditorCore::adjust(layout::Size proposed) {
 	return layout::clampEditor(proposed, minHeight());
 }
 
-void EditorCore::setSizeFromHost(uint32_t w, uint32_t h) {
-	const auto s = layout::clampEditor({w, h}, minHeight());
+// What we'd leave as it is stays the host's exact size: rounding must not make a window creep.
+layout::Size EditorCore::adjustForHost(layout::Size proposed) {
+	const auto ours = layout::fromHost(proposed, scale()), s = adjust(ours);
+	return s == ours ? proposed : hostSize(s);
+}
+
+void EditorCore::setSizeFromHost(layout::Size size) {
+	const auto ours = layout::fromHost(size, scale()), s = layout::clampEditor(ours, minHeight());
 	width = s.w;
 	height = s.h;
 	// the host sizes its parent; ours follows it. Hosts that only call set_size: size it here.
-	if (parented()) sizeContainer(width, height);
+	if (s == ours) lastFromHost = size;
+	if (parented()) sizeContainer(sizeForHost());
 	layout();
 }
 
@@ -150,7 +158,7 @@ void EditorCore::layout() {
 		bool &f;
 		~Done() { f = false; }
 	} done{inLayout};
-	if (!parented()) sizeContainer(width, height);
+	if (!parented()) sizeContainer(sizeForHost());
 	const uint32_t w = actualW(), h = actualH(); // lay out what we have, not what we asked for
 	if (debugUi()) std::fprintf(stderr, "[plugincircuit] layout %ux%u, kb %u\n", w, h, keyboardHeight);
 	placeWeb(w, h);
@@ -464,18 +472,19 @@ bool Editor::create() { return impl && impl->create(); }
 void Editor::pump() { impl->pump(); }
 bool Editor::setScale(double scale) { return impl->setScale(scale); }
 bool Editor::getSize(uint32_t &w, uint32_t &h) {
-	w = impl->width;
-	h = impl->height;
+	const auto s = impl->sizeForHost();
+	w = s.w;
+	h = s.h;
 	return true;
 }
 bool Editor::adjustSize(uint32_t &w, uint32_t &h) {
-	const auto s = impl->adjust({w, h});
+	const auto s = impl->adjustForHost({w, h});
 	w = s.w;
 	h = s.h;
 	return true;
 }
 bool Editor::setSize(uint32_t w, uint32_t h) {
-	impl->setSizeFromHost(w, h);
+	impl->setSizeFromHost({w, h});
 	return true;
 }
 bool Editor::setParent(const clap_window *window) { return impl->setParent(window); }

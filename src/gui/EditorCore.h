@@ -36,19 +36,21 @@ public:
 	virtual void shutdown(); // before destruction, while the platform part still exists
 
 	// --- for Editor ---
-	layout::Size adjust(layout::Size proposed);
-	void setSizeFromHost(uint32_t w, uint32_t h);
+	// the host's sizes: pixels on Windows, else the same as ours
+	layout::Size sizeForHost() const { return layout::fromHost(lastFromHost, scale()) == layout::Size{width, height} ? lastFromHost : hostSize({width, height}); }
+	layout::Size adjustForHost(layout::Size proposed);
+	void setSizeFromHost(layout::Size size);
 	void innerWillChange() { destroyInnerGui(); }
 	void innerDidChange();
 	void applyInnerSize(uint32_t w, uint32_t h);
 	uint32_t minHeight() const { return innerGuiCreated ? layout::kMinHeightWithGui : layout::kMinHeight; }
 	virtual bool setParent(const clap_window *window) = 0;
 	virtual void setVisible(bool visible) = 0;
-	virtual bool setScale(double) { return false; }
+	virtual bool setScale(double) { return false; } // the host's idea of `scale()`
 	virtual void pump() {} // Linux: from the host's timer, runs GTK's events
 
 	PluginCircuitPlugin &plugin;
-	uint32_t width = 1000, height = 680; // the size we want (get_size); the layout uses the container's real size
+	uint32_t width = 1000, height = 680; // the size we want; the layout uses the container's real size
 
 protected:
 	// --- the platform part ---------------------------------------------------------------------------------
@@ -57,8 +59,9 @@ protected:
 	virtual void destroyViews() = 0;                  // after the inner GUI and `web` are gone
 	virtual void *innerParent() = 0;                  // the holder's native handle, for the inner GUI's clap_window
 	virtual bool parented() const = 0;                // the host gave us a parent
+	virtual double scale() const { return 1; }        // the host's pixels per unit of ours (EditorLayout.h)
 	virtual layout::Size containerSize() const = 0;   // the container's real size (parented)
-	virtual void sizeContainer(uint32_t w, uint32_t h) = 0;
+	virtual void sizeContainer(layout::Size hostSize) = 0;
 	virtual void placeWeb(uint32_t w, uint32_t h) = 0;
 	virtual void placeHolder(const layout::Frame &area, bool visible) = 0;
 	// the inner GUI's views inside the holder: `own` is the size to use for a resizable GUI (else each view's own)
@@ -77,6 +80,8 @@ protected:
 	void destroyInnerGui();
 	uint32_t actualW() const { return parented() ? containerSize().w : width; }
 	uint32_t actualH() const { return parented() ? containerSize().h : height; }
+	layout::Size hostSize(layout::Size s) const { return layout::toHost(s, scale()); }
+	layout::Size adjust(layout::Size proposed);
 	void requestSize(uint32_t w, uint32_t h);
 	bool innerScalable();
 	void fitToInner();
@@ -97,6 +102,7 @@ protected:
 	std::unique_ptr<choc::ui::WebView> web;
 	choc::messageloop::Timer timer;
 	bool inLayout = false;
+	layout::Size lastFromHost; // as the host gave it
 	std::atomic<uint64_t> pendingInnerSize{0}; // inner request_resize during our layout: (w << 32 | h), applied in tick()
 	std::string view = "browse";               // plugin | browse | macros | params | settings
 	bool innerGuiCreated = false;

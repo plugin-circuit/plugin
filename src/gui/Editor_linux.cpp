@@ -74,7 +74,7 @@ public:
 		g_signal_connect(plug, "size-allocate", G_CALLBACK(+[](GtkWidget *, GdkRectangle *, gpointer self) { static_cast<LinuxEditor *>(self)->hostResized(); }), this);
 		gtk_widget_show_all(plug);
 		setVisible(true);
-		sizeContainer(width, height);
+		sizeContainer({width, height});
 		layout();
 		return true;
 	}
@@ -129,7 +129,8 @@ protected:
 	void *innerParent() override { return reinterpret_cast<void *>(uintptr_t(holder)); }
 	bool parented() const override { return container && isParented; }
 	layout::Size containerSize() const override { return sizeOf(id()); }
-	void sizeContainer(uint32_t w, uint32_t h) override {
+	void sizeContainer(layout::Size size) override {
+		const auto [w, h] = size;
 		if (!parented() || containerSize() == layout::Size{w, h}) return;
 		gtk_window_resize(GTK_WINDOW(container), int(w), int(h));
 		gdk_window_resize(gtk_widget_get_window(container), int(w), int(h));

@@ -8,6 +8,7 @@
 #	define NOMINMAX
 #	include <windows.h>
 #	include <objbase.h>
+#	include "DisplayScale.h"
 #else
 #	include <X11/Xlib.h>
 #	include <X11/Xutil.h>
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,7 +56,11 @@ static HWND window = nullptr;
 static const char *const kApi = CLAP_WINDOW_API_WIN32;
 
 static void setVariable(const char *name, const std::string &value) { _putenv_s(name, value.c_str()); }
-static void startWindows() { OleInitialize(nullptr); }
+static void startWindows() {
+	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+	OleInitialize(nullptr);
+}
+static double scale() { return window ? GetDpiForWindow(window) / 96.0 : 1; }
 static void events() {
 	for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) {
 		TranslateMessage(&m);
@@ -112,6 +118,7 @@ static const clap_plugin_entry *load(const char *file) {
 static Display *display;
 static ::Window window;
 static const char *const kApi = CLAP_WINDOW_API_X11;
+static double scale() { return 1; }
 
 static void setVariable(const char *name, const std::string &value) { setenv(name, value.c_str(), 1); }
 static void startWindows() {
@@ -200,7 +207,7 @@ static void write(const Pixels &p, const std::string &file) {
 int main(int argc, char **argv) {
 	CHECK(argc == 5);
 	startWindows();
-	const std::string pictures = argv[4];
+	std::string pictures = argv[4];
 	setVariable("PLUGINCIRCUIT_AUTOLOAD_ARCHIVE", argv[2]);
 	setVariable("PLUGINCIRCUIT_AUTOLOAD", argv[3]);
 
@@ -253,10 +260,11 @@ int main(int argc, char **argv) {
 		}
 	};
 	// the hosted plugin's window: in a window of ours that starts below the header
-	auto hosted = [] {
+	auto header = [] { return int(std::lround(56 * scale())); };
+	auto hosted = [&] {
 		for (auto container : childrenOf(window))
 			for (auto holder : childrenOf(container)) {
-				if (info(holder).y != 56 || !info(holder).visible) continue;
+				if (info(holder).y != header() || !info(holder).visible) continue;
 				for (auto view : childrenOf(holder))
 					if (const auto a = info(view); a.visible && a.w > 50 && a.h > 50) return true;
 			}
@@ -268,11 +276,11 @@ int main(int argc, char **argv) {
 		const auto a = info(children[0]);
 		const auto picture = pixels();
 		write(picture, pictures + ".ppm");
-		const size_t header = colours(picture, 0, 56), inner = colours(picture, 56, int(h));
-		std::fprintf(stderr, "%s: %ux%u, colours: header %zu, plugin %zu\n", when, w, h, header, inner);
+		const size_t ours = colours(picture, 0, header()), inner = colours(picture, header(), int(h));
+		std::fprintf(stderr, "%s: %ux%u, scale %.2f, colours: header %zu, plugin %zu\n", when, w, h, scale(), ours, inner);
 		CHECK(a.visible, "%s", when);
 		CHECK(a.x == 0 && a.y == 0 && uint32_t(a.w) == w && uint32_t(a.h) == h, "%s: %dx%d in %ux%u", when, a.w, a.h, w, h);
-		CHECK(header > 4, "%s: our page is empty", when);
+		CHECK(ours > 4, "%s: our page is empty", when);
 		CHECK(hosted(), "%s: the hosted plugin has no window", when);
 		CHECK(inner > 4, "%s: the hosted plugin is empty", when);
 	};
@@ -293,7 +301,7 @@ int main(int argc, char **argv) {
 		const auto start = std::chrono::steady_clock::now();
 		auto drawn = [&] {
 			const auto picture = pixels();
-			return hosted() && colours(picture, 0, 56) > 4 && colours(picture, 56, int(h)) > 4;
+			return hosted() && colours(picture, 0, header()) > 4 && colours(picture, header(), int(h)) > 4;
 		};
 		for (int i = 0; i < 60 && !drawn(); ++i) run(0.5);
 		std::fprintf(stderr, "%s: drawn after %.1f s\n", when, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
@@ -313,6 +321,35 @@ int main(int argc, char **argv) {
 	open();
 	settle("open again");
 	check("open again");
+#if defined(_WIN32)
+	{ // another scale while it is open, then from the start: the same size in the page's units
+		const auto w100 = w, h100 = h;
+		const std::string all = pictures;
+		auto scaled = [&](double s) { return std::abs(int(w) - int(std::lround(w100 * s))) <= 1 && std::abs(int(h) - int(std::lround(h100 * s))) <= 1; };
+		CHECK(setDisplayScale(150));
+		run(2);
+		CHECK(scale() == 1.5, "the window is at %.2f", scale());
+		pictures = all + "-150";
+		check("150 %");
+		CHECK(scaled(1.5), "%ux%u was %ux%u", w, h, w100, h100);
+		resize(1333, 901); // stays as the host wants it
+		run(0.5);
+		check("150 %, odd");
+		CHECK(w == 1333 && h == 901, "%ux%u", w, h);
+		close();
+		run(0.3);
+		open();
+		CHECK(scaled(1.5), "opens at %ux%u", w, h);
+		settle("opened at 150 %");
+		pictures = all + "-150-new";
+		check("opened at 150 %");
+		CHECK(setDisplayScale(100));
+		run(2);
+		CHECK(scaled(1), "back to %ux%u", w, h);
+		pictures = all;
+		check("100 % again");
+	}
+#endif
 	// some hosts destroy their window, and ours in it, before they tell the plugin
 	closeWindow();
 	gui->hide(plugin);

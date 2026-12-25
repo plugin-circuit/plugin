@@ -122,6 +122,11 @@ int main() {
 		CHECK(n.w == kMinWidthWithGui && n.h == uint32_t(std::lround(kMinWidthWithGui * 200.0 / 300.0)) + header);
 	}
 
+	// Windows: the host's pixels and back
+	for (double scale : {1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0})
+		for (uint32_t v = 1; v < 4000; ++v) CHECK(fromHost(toHost({v, v + 1}, scale), scale) == (Size{v, v + 1}));
+	CHECK(toHost({1000, 680}, 1.5) == (Size{1500, 1020}));
+
 	if (failures) std::printf("%d failure(s)\n", failures);
 	else std::printf("editor layout: all checks passed\n");
 	return failures ? 1 : 0;

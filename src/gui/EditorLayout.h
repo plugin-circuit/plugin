@@ -24,6 +24,11 @@ constexpr uint32_t kMinWidthWithGui = 760;            // room for the header's c
 constexpr uint32_t kMinHeightWithGui = 240;           // a flat plugin panel (a strip of controls) may be short
 constexpr double kMinZoom = 0.25, kMaxZoom = 4.0;
 
+// The editor counts in the pages' units (CSS pixels). A host on Windows counts in pixels: `scale` of them per unit. A
+// size survives the way to the host and back.
+inline Size toHost(Size s, double scale) { return {uint32_t(std::lround(s.w * scale)), uint32_t(std::lround(s.h * scale))}; }
+inline Size fromHost(Size s, double scale) { return {uint32_t(std::lround(s.w / scale)), uint32_t(std::lround(s.h / scale))}; }
+
 // The inner GUI's area, in editor coordinates (y down).
 inline Frame innerArea(Size editor, uint32_t header, uint32_t keyboard) {
 	const uint32_t chrome = header + keyboard;

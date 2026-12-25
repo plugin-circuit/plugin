@@ -1,6 +1,6 @@
 // The editor's Windows part (Win32): a child window in the host's HWND holding our CHOC WebView (WebView2) and,
-// above it, a holder window for the inner plugin's GUI. The logic is in EditorCore.cpp. Sizes are in physical pixels
-// for now: per-monitor DPI and CLAP's set_scale are open (docs/WINDOWS.md, W3).
+// above it, a holder window for the inner plugin's GUI. The logic is in EditorCore.cpp and counts in CSS pixels;
+// windows here are in real ones. WebView2 draws its pages for the DPI of our window, so that is our scale, too.
 #include "gui/EditorCore.h"
 
 #include "plugin/PluginCircuitPlugin.h"
@@ -9,8 +9,10 @@
 #	define NOMINMAX
 #endif
 #include <windows.h>
+#include <commctrl.h>
 #include <shellapi.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +51,8 @@ void adopt(HWND child, HWND parent) {
 
 class WinEditor;
 
+constexpr UINT kAskForSize = WM_APP + 1; // to the container, with width and height
+
 // One window class for the container and the holder; the container reports its size changes.
 struct WindowClass {
 	static constexpr const wchar_t *name = L"PluginCircuitEditorWindow";
@@ -71,11 +75,19 @@ public:
 
 	bool setParent(const clap_window *window) override {
 		if (!window || std::strcmp(window->api, CLAP_WINDOW_API_WIN32) != 0 || !window->win32 || !container) return false;
+		const double told = scale();
 		adopt(container, (HWND)window->win32);
 		isParented = true;
-		sizeContainer(width, height);
+		// not the monitor the host said: ask once it is done, it may repeat the old size first
+		if (scale() != told) PostMessageW(container, kAskForSize, width, height);
+		sizeContainer(sizeForHost());
 		ShowWindow(container, SW_SHOWNA);
 		layout();
+		return true;
+	}
+	// Only until we have a window there: then its DPI counts, as for the pages
+	bool setScale(double scale) override {
+		if (scale > 0) hostScale = scale;
 		return true;
 	}
 	void setVisible(bool visible) override {
@@ -83,10 +95,18 @@ public:
 	}
 
 	void containerResized() { hostResized(); }
+	// another monitor, or another setting there: the same size in our units, unless the host has seen to it
+	void scaleChanged() {
+		if (!parented()) return;
+		if (containerSize() == layout::Size{width, height}) layout();
+		else requestSize(width, height);
+	}
+	void askForSize(uint32_t w, uint32_t h) { requestSize(w, h); }
 
 protected:
 	HWND container = nullptr, holder = nullptr;
-	bool isParented = false;
+	bool isParented = false, placing = false;
+	double hostScale = 0;
 
 	bool createViews() override {
 		static WindowClass windowClass;
@@ -115,20 +135,33 @@ protected:
 
 	void *innerParent() override { return holder; }
 	bool parented() const override { return container && isParented; }
-	layout::Size containerSize() const override {
+	double scale() const override {
+		if (!parented() && hostScale > 0) return hostScale;
+		const UINT dpi = container ? GetDpiForWindow(container) : 0;
+		return dpi ? dpi / double(USER_DEFAULT_SCREEN_DPI) : 1;
+	}
+	int pixels(double units) const { return int(std::lround(units * scale())); }
+	SIZE clientSize() const {
 		RECT r{};
 		GetClientRect(container, &r);
-		return {uint32_t(r.right - r.left), uint32_t(r.bottom - r.top)};
+		return {r.right, r.bottom};
 	}
-	void sizeContainer(uint32_t w, uint32_t h) override {
-		if (container) SetWindowPos(container, nullptr, 0, 0, int(w), int(h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	layout::Size containerSize() const override {
+		const SIZE s = clientSize();
+		return layout::fromHost({uint32_t(s.cx), uint32_t(s.cy)}, scale());
 	}
-	void placeWeb(uint32_t w, uint32_t h) override {
+	void sizeContainer(layout::Size s) override {
+		if (container) SetWindowPos(container, nullptr, 0, 0, int(s.w), int(s.h), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	void placeWeb(uint32_t, uint32_t) override {
 		// CHOC's window procedure fits the WebView2 controller to its window on WM_SIZE
-		SetWindowPos((HWND)web->getViewHandle(), nullptr, 0, 0, int(w), int(h), SWP_NOZORDER | SWP_NOACTIVATE);
+		const SIZE s = clientSize(); // all of it, whatever rounding made of our size
+		SetWindowPos((HWND)web->getViewHandle(), nullptr, 0, 0, s.cx, s.cy, SWP_NOZORDER | SWP_NOACTIVATE);
 	}
 	void placeHolder(const layout::Frame &area, bool visible) override {
-		SetWindowPos(holder, HWND_TOP, int(area.x), int(area.y), int(area.w), int(area.h), SWP_NOACTIVATE);
+		const SIZE s = clientSize();
+		const int top = pixels(area.y), bottom = keyboardOpen() ? pixels(area.y + area.h) : int(s.cy);
+		SetWindowPos(holder, HWND_TOP, 0, top, s.cx, std::max(0, bottom - top), SWP_NOACTIVATE);
 		ShowWindow(holder, visible ? SW_SHOWNA : SW_HIDE);
 	}
 
@@ -138,16 +171,23 @@ protected:
 		return views;
 	}
 
-	// Each inner view centred at its size (resizable GUIs at what adjust_size gave them). Fixed-size webview GUIs
-	// aren't zoomed on Windows yet: WebView2's zoom lives in webview-gui's CHOC view (W4).
-	void placeInnerViews(const layout::Frame &area, bool resizable, layout::Size own) override {
-		for (HWND v : innerViews()) {
-			RECT r{};
-			GetWindowRect(v, &r);
-			const layout::Size size = resizable ? own : layout::Size{uint32_t(r.right - r.left), uint32_t(r.bottom - r.top)};
-			const auto f = layout::placeInner(area, size, {innerW, innerH}, false);
-			SetWindowPos(v, nullptr, int(f.x), int(f.y), int(f.w), int(f.h), SWP_NOZORDER | SWP_NOACTIVATE);
-		}
+	// The bridge sizes its page's window in CSS pixels, taken for real ones: only our layout may size it.
+	void innerGuiShown() override {
+		for (HWND v : innerViews()) SetWindowSubclass(v, innerProc, 0, DWORD_PTR(this));
+	}
+	static LRESULT CALLBACK innerProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR self) {
+		if (msg == WM_WINDOWPOSCHANGING && !reinterpret_cast<WinEditor *>(self)->placing)
+			reinterpret_cast<WINDOWPOS *>(lp)->flags |= SWP_NOSIZE | SWP_NOMOVE;
+		if (msg == WM_NCDESTROY) RemoveWindowSubclass(h, innerProc, id);
+		return DefSubclassProc(h, msg, wp, lp);
+	}
+
+	// Each inner view centred at its size (resizable GUIs at what adjust_size gave them)
+	void placeInnerViews(const layout::Frame &area, bool, layout::Size own) override {
+		const auto f = layout::placeInner(area, own, {innerW, innerH}, false);
+		placing = true;
+		for (HWND v : innerViews()) SetWindowPos(v, nullptr, pixels(f.x), pixels(f.y), pixels(f.w), pixels(f.h), SWP_NOZORDER | SWP_NOACTIVATE);
+		placing = false;
 	}
 
 	bool innerIsZoomableWebview() override { return false; }
@@ -158,8 +198,11 @@ protected:
 };
 
 LRESULT CALLBACK WindowClass::proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-	if (msg == WM_SIZE)
-		if (auto *editor = reinterpret_cast<WinEditor *>(GetWindowLongPtrW(h, GWLP_USERDATA))) editor->containerResized();
+	if (auto *editor = reinterpret_cast<WinEditor *>(GetWindowLongPtrW(h, GWLP_USERDATA))) {
+		if (msg == WM_SIZE) editor->containerResized();
+		if (msg == WM_DPICHANGED_AFTERPARENT) editor->scaleChanged();
+		if (msg == kAskForSize) editor->askForSize(uint32_t(wp), uint32_t(lp));
+	}
 	if (msg == WM_ERASEBKGND) { // the class brush, without flicker from the default handling
 		RECT r{};
 		GetClientRect(h, &r);

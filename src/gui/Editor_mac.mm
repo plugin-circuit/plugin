@@ -87,7 +87,7 @@ protected:
 	layout::Size containerSize() const override {
 		return {uint32_t(container.bounds.size.width), uint32_t(container.bounds.size.height)};
 	}
-	void sizeContainer(uint32_t w, uint32_t h) override { [container setFrameSize:NSMakeSize(w, h)]; }
+	void sizeContainer(layout::Size s) override { [container setFrameSize:NSMakeSize(s.w, s.h)]; }
 	void placeWeb(uint32_t w, uint32_t h) override {
 		NSView *wv = (__bridge NSView *)web->getViewHandle();
 		[wv setFrame:NSMakeRect(0, 0, w, h)];

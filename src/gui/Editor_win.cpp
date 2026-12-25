@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,30 @@ void adopt(HWND child, HWND parent) {
 
 class WinEditor;
 
+// WebView2's controls of a page in this process, ours or a hosted plugin's (wclap-bridge pins two copies of CHOC, alike
+// in their Windows part; editor-window-* fails if that changes): CHOC keeps them private, in the object it leaves with
+// its window. An explicit instantiation may name private members.
+template <class Class, class Type>
+Class *ownerOf(Type Class::*);
+ICoreWebView2Controller *controllerIn(LONG_PTR chocPage);
+template <auto controller>
+struct ChocPage {
+	friend ICoreWebView2Controller *controllerIn(LONG_PTR page) { return reinterpret_cast<decltype(ownerOf(controller))>(page)->*controller; }
+};
+template struct ChocPage<&choc::ui::WebView::Pimpl::coreWebViewController>;
+
+bool isPage(HWND h) {
+	wchar_t name[64] = {};
+	GetClassNameW(h, name, 64);
+	return std::wcsncmp(name, L"CHOCWebView", 11) == 0;
+}
+// nullptr until WebView2 has started
+ICoreWebView2Controller *controllerOf(HWND page) {
+	const auto object = GetWindowLongPtrW(page, GWLP_USERDATA);
+	return object ? controllerIn(object) : nullptr;
+}
+
+constexpr UINT_PTR kZoomTimer = 1; // the container's
 constexpr UINT kAskForSize = WM_APP + 1; // to the container, with width and height
 
 // One window class for the container and the holder; the container reports its size changes.
@@ -182,15 +207,28 @@ protected:
 		return DefSubclassProc(h, msg, wp, lp);
 	}
 
-	// Each inner view centred at its size (resizable GUIs at what adjust_size gave them)
-	void placeInnerViews(const layout::Frame &area, bool, layout::Size own) override {
-		const auto f = layout::placeInner(area, own, {innerW, innerH}, false);
+	// As on macOS: a fixed-size webview GUI is scaled to the area with page zoom, anything else centred at its own size
+	void placeInnerViews(const layout::Frame &area, bool resizable, layout::Size own) override {
 		placing = true;
-		for (HWND v : innerViews()) SetWindowPos(v, nullptr, pixels(f.x), pixels(f.y), pixels(f.w), pixels(f.h), SWP_NOZORDER | SWP_NOACTIVATE);
+		for (HWND v : innerViews()) {
+			const bool scalable = !resizable && isPage(v);
+			const auto f = layout::placeInner(area, own, {innerW, innerH}, scalable);
+			SetWindowPos(v, nullptr, pixels(f.x), pixels(f.y), pixels(f.w), pixels(f.h), SWP_NOZORDER | SWP_NOACTIVATE);
+			if (!scalable) continue;
+			if (auto *controller = controllerOf(v)) controller->put_ZoomFactor(f.zoom);
+			else SetTimer(container, kZoomTimer, 50, nullptr); // again once it has started
+		}
 		placing = false;
 	}
+	void zoomAgain() {
+		KillTimer(container, kZoomTimer);
+		layout();
+	}
 
-	bool innerIsZoomableWebview() override { return false; }
+	bool innerIsZoomableWebview() override {
+		const auto views = innerViews();
+		return !views.empty() && isPage(views.front());
+	}
 
 	void openUrl(const std::string &url) override {
 		ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -201,6 +239,7 @@ LRESULT CALLBACK WindowClass::proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 	if (auto *editor = reinterpret_cast<WinEditor *>(GetWindowLongPtrW(h, GWLP_USERDATA))) {
 		if (msg == WM_SIZE) editor->containerResized();
 		if (msg == WM_DPICHANGED_AFTERPARENT) editor->scaleChanged();
+		if (msg == WM_TIMER && wp == kZoomTimer) editor->zoomAgain();
 		if (msg == kAskForSize) editor->askForSize(uint32_t(wp), uint32_t(lp));
 	}
 	if (msg == WM_ERASEBKGND) { // the class brush, without flicker from the default handling

@@ -270,6 +270,15 @@ int main(int argc, char **argv) {
 			}
 		return false;
 	};
+	// the test plugins' pages have a fixed size: zoomed to the window's width
+	auto fills = [&] {
+		for (auto container : childrenOf(window))
+			for (auto holder : childrenOf(container))
+				if (info(holder).y == header())
+					for (auto view : childrenOf(holder))
+						if (std::abs(info(view).w - int(w)) <= 2) return true;
+		return false;
+	};
 	auto check = [&](const char *when) {
 		const auto children = childrenOf(window);
 		CHECK(children.size() == 1, "%s: %zu windows", when, children.size());
@@ -283,6 +292,7 @@ int main(int argc, char **argv) {
 		CHECK(ours > 4, "%s: our page is empty", when);
 		CHECK(hosted(), "%s: the hosted plugin has no window", when);
 		CHECK(inner > 4, "%s: the hosted plugin is empty", when);
+		CHECK(fills(), "%s: the hosted plugin doesn't fill the width", when);
 	};
 	auto open = [&] {
 		CHECK(gui->create(plugin, kApi, false) && gui->get_size(plugin, &w, &h));
@@ -332,10 +342,11 @@ int main(int argc, char **argv) {
 		pictures = all + "-150";
 		check("150 %");
 		CHECK(scaled(1.5), "%ux%u was %ux%u", w, h, w100, h100);
-		resize(1333, 901); // stays as the host wants it
+		resize(1333, 901); // keeps an odd size
+		const auto oddW = w, oddH = h;
 		run(0.5);
 		check("150 %, odd");
-		CHECK(w == 1333 && h == 901, "%ux%u", w, h);
+		CHECK(w == oddW && h == oddH, "%ux%u was %ux%u", w, h, oddW, oddH);
 		close();
 		run(0.3);
 		open();

@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: system libraries (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libasound2-dev libpulse-dev xvfb
+        run: sudo apt-get update -q && sudo apt-get install -qy libwebkit2gtk-4.1-dev libgtkmm-3.0-dev libasound2-dev libpulse-dev xvfb
       - uses: plugin-circuit/ci-actions/setup-build-tools@v0.1.2
         with:
           LLVM: ${{ matrix.llvm }}

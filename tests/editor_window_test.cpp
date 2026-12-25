@@ -317,6 +317,9 @@ int main(int argc, char **argv) {
 		std::fprintf(stderr, "%s: drawn after %.1f s\n", when, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 		run(1);
 	};
+#if defined(_WIN32)
+	CHECK(setDisplayScale(100)); // whatever a failed test left
+#endif
 	open();
 	settle("open");
 	check("open");
@@ -350,8 +353,9 @@ int main(int argc, char **argv) {
 		close();
 		run(0.3);
 		open();
-		CHECK(scaled(1.5), "opens at %ux%u", w, h);
+		CHECK(w == 1500 && h == 1020, "opens at %ux%u", w, h); // before the hosted plugin's size is known
 		settle("opened at 150 %");
+		CHECK(scaled(1.5), "%ux%u was %ux%u", w, h, w100, h100);
 		pictures = all + "-150-new";
 		check("opened at 150 %");
 		CHECK(setDisplayScale(100));

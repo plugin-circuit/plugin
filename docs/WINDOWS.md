@@ -24,7 +24,7 @@ Paths are relative to the workspace `~/Code/work/plugin-circuit/` (this file is 
 | --- | --- | --- |
 | Plugin core (catalog, cache, inner host) | `plugin/src/core/` | mostly portable; see W2 |
 | Plugin glue (CLAP plugin, params, gestures, API) | `plugin/src/plugin/`, `plugin/src/api/` | portable C++; never compiled with MSVC |
-| Editor | `plugin/src/gui/EditorCore.cpp`, with `Editor_win.cpp`, `Editor_mac.mm`, `Editor_linux.cpp` | works in CI; DPI and zoom are open |
+| Editor | `plugin/src/gui/EditorCore.cpp`, with `Editor_win.cpp`, `Editor_mac.mm`, `Editor_linux.cpp` | works in CI |
 | Host UI page | `plugin/host-ui/` (HTML/JS, CHOC webview) | portable; WebView2 differences untested |
 | C SDK | `plugin/src/sdk/PluginCircuitC.cpp` (today's), `libplugincircuit/` (the planned standalone SDK; only ABI versioning so far, tanh conventions: branch on `TANH_OPERATING_SYSTEM`) | `PluginCircuitC.cpp` uses POSIX `setenv` |
 | Bridge | `external/wclap-bridge` (our fork, branch `plugin-circuit`; pinned by `GIT_TAG` in `plugin/CMakeLists.txt`) | upstream builds on Windows; our additions (`realtime-lock.h`, `dropout-concealer.h`) are written portable but never compiled there |
@@ -75,13 +75,14 @@ platform part, `Editor_mac.mm` (AppKit) and `Editor_win.cpp` (Win32: a child win
 window above it for the inner GUI). macOS passes all GUI tests after the split. The Windows part compiles and links
 (static MSVC runtime project-wide, as clap-wrapper uses; `runtimeobject` for clap-wrapper's standalone) and CI
 uploads `build/plugins/` as an artifact; nobody has opened it on Windows yet. Inner WCLAP GUIs need the webview-gui
-fork's Windows `attach`/`setSize` (commit `c968e26`, not pushed or pinned yet). Open below: DPI, zoom for fixed-size
-webview GUIs, note keys from the inner GUI, the background colour.
+fork's Windows `attach`/`setSize` (commit `c968e26`, not pushed or pinned yet). Open below: note keys from the inner GUI, the background colour.
 - [x] Parent: CLAP gives an `HWND`; create a child window, our CHOC WebView (WebView2) for the header and views, and
       a child host for the WCLAP's own GUI (webview-gui's Windows backend gives it its `HWND`).
 - [ ] Layout and resize: `gui_set_size`, `adjust_size`, host-driven resizes, the keyboard strip growing the window
       (the macOS logic in `requestSize` / `layout`).
-- [ ] DPI: per-monitor DPI awareness v2; CLAP's `set_scale`; WebView2 zoom vs scale; moving between monitors.
+- [x] DPI: the editor counts in CSS pixels, the host in real ones (`EditorLayout.h`). Our window's DPI is the scale, as for
+      WebView2; CLAP's `set_scale` counts only until there is a parent. Fixed-size GUIs are zoomed as on macOS.
+      `editor-window-*` runs at 150 %, changed while open and from the start. Open: two real monitors.
 - [ ] Message loop and timers: our 50 ms editor tick (`choc::messageloop::Timer`) on Windows; the plugin's
       housekeeping timer when the host has no timer support.
 - [ ] Note keys typed into the hosted plugin's GUI reaching the on-screen keyboard (macOS: an `NSEvent` monitor;

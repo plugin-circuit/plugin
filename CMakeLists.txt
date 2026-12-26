@@ -97,7 +97,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	else()
 		FetchContent_Declare(breadboard
 			GIT_REPOSITORY https://github.com/plugin-circuit/breadboard
-			GIT_TAG ebb7e076ca8d4c2fd21ef440b6ae3ffe55ca22fd
+			GIT_TAG 4dffe2acbfcb3a751f8955b11ae106eeac778611
 			SOURCE_SUBDIR do-not-add) # it builds on this repo: only its files are used
 		FetchContent_MakeAvailable(breadboard)
 		set(BREADBOARD_DIR ${breadboard_SOURCE_DIR})
@@ -279,8 +279,16 @@ foreach(format clap vst3 auv2 standalone standalone_fx)
 		add_custom_command(TARGET ${target} POST_BUILD
 			COMMAND codesign --force --sign - ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
 			COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../.. VERBATIM)
-		# configuring again may write a new Info.plist without linking: sign that, too
+		# configuring again writes CMake's own Info.plist without linking: put ours back and sign that, too
+		set(info $<TARGET_FILE_DIR:${target}>/../Info.plist)
+		set(restore)
+		if (format STREQUAL "auv2") # names the plugins: without it no DAW finds them
+			set(restore COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/${target}-build-helper-output/auv2_Info.plist ${info})
+		elseif (format MATCHES "^standalone")
+			set(restore COMMAND /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile Icon" ${info})
+		endif()
 		add_custom_target(sign-${target} ALL VERBATIM
+			${restore}
 			COMMAND sh -c "codesign --verify --deep --strict \"$1\" 2>/dev/null || codesign --force --sign - \"$1\"" sign $<TARGET_FILE_DIR:${target}>/../..)
 		add_dependencies(sign-${target} ${target})
 	endif()

@@ -17,10 +17,10 @@ window.addEventListener("unhandledrejection", (e) => log("rejection:", e.reason)
 
 const PAGE = 16;
 const state = {
-  // what the stores say, in one object for the views: plugin (status, message, progress, instrument, apiBase, plugin,
+  // what the stores say, in one object for the views: plugin (status, message, progress, kind, apiBase, plugin,
   // missing, installed), macros (macros, autoMapped), params (params: infos), transport, ui (innerGui)
   snap: {
-    status: "empty", message: "", progress: 0, instrument: false, apiBase: "", plugin: null, missing: null, installed: [],
+    status: "empty", message: "", progress: 0, kind: "effect", apiBase: "", plugin: null, missing: null, installed: [],
     macros: [], autoMapped: true, params: [], hostTransport: true, transportPlaying: false, innerGui: false,
   },
   values: [],          // macro values 0..1
@@ -124,7 +124,7 @@ function ensurePicker(force = false) {
   document.body.classList.toggle("offline", online === false);
   if (online === false) { renderInstalled(); return; }
   if (online !== true) return; // not checked yet: the app store's first answer calls this again
-  const type = state.snap && state.snap.instrument ? "instrument" : "audio-effect,analyzer,note-effect";
+  const type = { synth: "instrument", midi: "note-effect" }[state.snap && state.snap.kind] || "audio-effect,analyzer";
   // header=0: our header already shows the wordmark and the slot ("Choose an instrument")
   const src = `${apiBase()}/select?type=${encodeURIComponent(type)}&native=1&embed=1&header=0&state=host&theme=dark`;
   if (force || state.pickerSrc !== src) { state.pickerSrc = src; $("picker").src = src; }
@@ -159,7 +159,7 @@ function render(full) {
   const loading = ["fetching", "downloading", "compiling"].includes(s.status);
   document.body.classList.toggle("has-plugin", !!plugin);
   document.body.classList.toggle("has-patch", patchLoaded());
-  document.body.classList.toggle("instrument", !!s.instrument);
+  document.body.classList.toggle("instrument", s.kind === "synth");
   const acceptsNotes = !!(plugin && plugin.noteInput);
   document.body.classList.toggle("accepts-notes", acceptsNotes);
   if (!acceptsNotes && kbd.open) showKeyboard(false);
@@ -183,7 +183,7 @@ function render(full) {
     $("pluginPill").title = `${plugin.name || plugin.id}${plugin.vendor ? " by " + plugin.vendor : ""}: choose another plugin (⌘4)`;
     $("mpeBadge").hidden = !plugin.mpe;
   }
-  $("slotHint").textContent = s.instrument ? "Choose an instrument" : "Choose an effect";
+  $("slotHint").textContent = { synth: "Choose an instrument", midi: "Choose a MIDI effect" }[s.kind] || "Choose an effect";
   const st = $("status");
   const label = { ready: "", fetching: "Fetching", downloading: `${Math.round((s.progress || 0) * 100)}%`, compiling: "Compiling", missing: "Missing", error: "Error", empty: "" }[s.status] || "";
   st.textContent = label;

@@ -1,6 +1,7 @@
 // The Build view: a patch written in our window becomes the loaded plugin. It plays, keeps its macros and values when the
 // code changes, and comes back with the project without the window. The window is never shown, no audio device is opened.
-// plugincircuit-build-view-test <PluginCircuit.clap> <synth|fx> <breadboard's tests/patches> <picture.png>
+// plugincircuit-build-view-test <PluginCircuit.clap> <synth|fx|midi|agent> <breadboard's tests> <picture.png> <bun>
+#include TEST_PROCESS
 #include TEST_HOST
 #include TEST_WINDOW
 
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 
 namespace fs = std::filesystem;
 
@@ -30,29 +32,63 @@ static std::string literal(const std::string &text) { // as a JavaScript string
 	return out + "\"";
 }
 
+static void setVariable(const char *name, const std::string &value) {
+#if defined(_WIN32)
+	_putenv_s(name, value.c_str());
+#else
+	setenv(name, value.c_str(), 1);
+#endif
+}
+
+static std::string helperOf(const std::string &plugin) {
+#if defined(__APPLE__)
+	return plugin + "/Contents/MacOS/breadboard-mcp";
+#elif defined(_WIN32)
+	return (fs::path(plugin).parent_path() / "PluginCircuit.resources" / "breadboard-mcp.exe").string();
+#else
+	return (fs::path(plugin).parent_path() / "PluginCircuit.resources" / "breadboard-mcp").string();
+#endif
+}
+
 int main(int argc, char **argv) {
-	CHECK(argc == 5);
-	const std::string bundle = argv[1], kind = argv[2];
-	const bool synth = kind == "synth";
+	CHECK(argc == 6);
+	const bool agent = !std::strcmp(argv[2], "agent");
+	const std::string bundle = argv[1], kind = agent ? "synth" : argv[2], tests = argv[3], bun = argv[5];
+	const bool synth = kind == "synth", midi = kind == "midi";
 	const auto source = [&](const char *name) {
-		std::ifstream in(fs::path(argv[3]) / name);
+		std::ifstream in(fs::path(tests) / "patches" / name);
 		CHECK(in, "%s", name);
 		return std::string(std::istreambuf_iterator<char>(in), {});
 	};
 	testwindow::start();
-	const auto home = fs::canonical(fs::temp_directory_path()) / ("plugincircuit-build-" + kind + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-#if defined(_WIN32)
-	_putenv_s("PLUGINCIRCUIT_HOME", home.string().c_str()); // not the user's
-	_putenv_s("PLUGINCIRCUIT_API", "http://127.0.0.1:9");    // no catalog: the view needs none
-#else
-	setenv("PLUGINCIRCUIT_HOME", home.c_str(), 1);
-	setenv("PLUGINCIRCUIT_API", "http://127.0.0.1:9", 1);
-#endif
+	const auto home = fs::canonical(fs::temp_directory_path()) / ("plugincircuit-build-" + std::string(argv[2]) + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	setVariable("PLUGINCIRCUIT_HOME", home.string()); // not the user's
+	Process server({bun, tests + "/upload-server.ts"}, true); // all of a catalog the view needs
+	CHECK(server.started());
+	const int port = std::atoi(server.readLine().c_str());
+	CHECK(port > 0);
+	setVariable("PLUGINCIRCUIT_API", "http://127.0.0.1:" + std::to_string(port));
 	countAudioAllocations();
 
 	TestHost h(bundle, kind);
 	h.input = 0.25f;
 	h.start();
+	const auto balanced = [](const std::vector<TestHost::Sent> &notes) { // every note that started has ended
+		std::map<int, int> sounding;
+		for (const auto &n : notes) sounding[n.key] = n.on;
+		for (const auto &[key, on] : sounding)
+			if (on) return false;
+		return !notes.empty();
+	};
+	if (midi) { // nothing loaded: notes pass
+		h.note(60, true);
+		h.record(1024);
+		h.note(60, false);
+		h.record(1024);
+		const auto passed = h.takeSent();
+		CHECK(passed.size() == 2 && passed[0].key == 60 && passed[0].on && !passed[1].on, "%zu notes", passed.size());
+		h.playing = true;
+	}
 	auto *gui = (const clap_plugin_gui *)h.plugin->get_extension(h.plugin, CLAP_EXT_GUI);
 	uint32_t width = 0, height = 0;
 	CHECK(gui->create(h.plugin, kWindowApi, false) && gui->get_size(h.plugin, &width, &height));
@@ -74,7 +110,7 @@ int main(int argc, char **argv) {
 			pump(0.05);
 		}
 		testwindow::picture(web, argv[4], timers);
-		CHECK(false, "%s | view %s | status: %s | error: %s", what, page("document.body.dataset.view").c_str(), text("status").c_str(), text("error").c_str());
+		CHECK(false, "%s | view %s | status: %s | error: %s | publish: %s", what, page("document.body.dataset.view").c_str(), text("status").c_str(), text("error").c_str(), text("publish-message").c_str());
 	};
 	auto write = [&](const std::string &code) { // as if typed over everything
 		inside("(() => { const c = document.querySelector('#editor .cm-content'); c.focus(); document.getSelection().selectAllChildren(c); "
@@ -92,7 +128,7 @@ int main(int argc, char **argv) {
 	waitFor("the page", [&] { return page("!!document.getElementById('builder').contentWindow?.document?.querySelector('.cm-content')") == "1"; });
 	page("document.getElementById('builder').contentWindow.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 16); 0");
 	waitFor("the chooser", [&] { return inside("document.getElementById('start').open") == "1"; });
-	const std::string first = synth ? "Ladder Synth" : "Dub Echo";
+	const std::string first = synth ? "Ladder Synth" : midi ? "Arp" : "Dub Echo";
 	const auto picture = [&](const char *suffix) {
 		pump(0.4);
 		testwindow::picture(web, std::string(argv[4]).insert(std::strlen(argv[4]) - 4, suffix), timers);
@@ -103,19 +139,60 @@ int main(int argc, char **argv) {
 	CHECK(page("document.body.dataset.view") == "build", "the view stays");
 	waitFor("the header names it", [&] { return page("document.getElementById('slotName').textContent") == first; });
 
+	const auto click = [&](const std::string &selector) { inside("(() => { document.querySelector('" + selector + "').click(); return 1 })()"); };
+	const auto fill = [&](const char *name, const char *value) { inside(std::string("(() => { document.querySelector('#publish [name=") + name + "]').value = '" + value + "'; return 1 })()"); };
+	if (agent) { // breadboard's own agent test, with what it expects the user to have done
+		click("[data-panel=sound]");
+		inside("(() => { const w = document.defaultView, s = [...document.querySelectorAll('.control')].find(c => c.textContent.includes('Cutoff')).querySelector('input'); "
+		       "s.value = s.max; s.dispatchEvent(new w.Event('input')); s.dispatchEvent(new w.Event('change')); "
+		       "const c = document.querySelector('#editor .cm-content'); c.focus(); const mac = /Mac/.test(navigator.platform); const press = (key, keyCode, mod, shiftKey) => "
+		       "c.dispatchEvent(new w.KeyboardEvent('keydown', {key, keyCode, metaKey: mod && mac, ctrlKey: mod && !mac, shiftKey, bubbles: true, cancelable: true})); "
+		       "press('Home', 36, true, false); press('ArrowDown', 40, false, false); press('End', 35, false, true); return 1 })()");
+		pump(0.3);
+		const auto run = [&](const std::vector<std::string> &command) {
+			Process task(command, false);
+			CHECK(task.started());
+			while (task.running()) h.idle(), pump(0.02);
+			return task.status;
+		};
+		CHECK(run({bun, tests + "/mcp.test.ts", helperOf(bundle)}) == 0);
+		CHECK(h.gestures > 0 && h.valuesOut > 0, "the DAW hears of the agent's control change");
+		picture("");
+		page("document.querySelector('.tabs [data-view=params]').click(); 0");
+		waitFor("another view", [&] { return page("document.body.dataset.view") == "params"; });
+		pump(0.3);
+		CHECK(run({helperOf(bundle), "call", "get_code"}) == 1, "the agent is told that Build isn't open");
+		gui->destroy(h.plugin);
+		h.stop();
+		server.kill();
+		std::error_code ec;
+		fs::remove_all(home, ec);
+		checkAudioAllocations();
+		std::fprintf(stderr, "ok\n");
+		std::fflush(stderr);
+		std::_Exit(0);
+	}
+
 	auto from = h.position();
-	if (synth) h.note(57, true);
-	h.record(9600);
-	CHECK(peak(h.since(from)) > 0.01, "sound");
+	if (!synth) h.takeSent();
+	if (synth || midi) h.note(57, true);
+	h.record(midi ? 48000 : 9600);
+	if (midi) {
+		const auto notes = h.takeSent();
+		CHECK(notes.size() > 4 && notes[0].key == 57, "%zu notes", notes.size());
+	} else {
+		CHECK(peak(h.since(from)) > 0.01, "sound");
+	}
 	if (synth) h.note(57, false);
-	const int knob = h.paramNamed(synth ? "Cutoff" : "Feedback");
+	const char *const control = synth ? "Cutoff" : midi ? "Length" : "Feedback";
+	const int knob = h.paramNamed(control);
 	CHECK(knob >= 0, "its controls are macros");
 	inside("(() => { const s = document.querySelector('.control input'); s.value = s.max; s.dispatchEvent(new document.defaultView.Event('input')); "
 	       "s.dispatchEvent(new document.defaultView.Event('change')); return 1 })()");
 	waitFor("a turned control reaches the DAW", [&] { return h.valuesOut > 0 && h.gestures == 1; });
 	h.automate(clap_id(knob), 1);
 	waitFor("automation moves the page's control", [&] {
-		return inside(std::string("(() => { const s = [...document.querySelectorAll('.control')].find(c => c.textContent.startsWith('") + (synth ? "Cutoff" : "Feedback") +
+		return inside(std::string("(() => { const s = [...document.querySelectorAll('.control')].find(c => c.textContent.startsWith('") + control +
 		              "')).querySelector('input'); return s.value === s.max || Math.abs(s.valueAsNumber - Number(s.max)) < 1e-3 * Number(s.max) })()") == "1";
 	});
 	const auto shown = [&](const char *id) { return inside(std::string("document.getElementById('") + id + "').offsetHeight > 0") == "1"; };
@@ -140,7 +217,7 @@ int main(int argc, char **argv) {
 	const auto choose = [&](const char *id, const char *value) {
 		inside(std::string("(() => { const s = document.getElementById('") + id + "'); s.value = '" + value + "'; s.dispatchEvent(new document.defaultView.Event('change')); return 1 })()");
 	};
-	choose("visual", "wave");
+	if (!midi) choose("visual", "wave");
 	inside("document.getElementById('back').click()");
 	for (const auto &[shape, ratio] : {std::pair{"square", 1.0}, {"classic", 640.0 / 480}, {"wide", 2.0}, {"tall", 400.0 / 600}}) {
 		choose("shape", shape);
@@ -165,6 +242,20 @@ int main(int argc, char **argv) {
 	numbered("#editor");
 	picture("-sound");
 
+	if (midi) { // another patch while a key is down: what the old one played ends, the key plays on in the new one
+		h.takeSent();
+		choose("examples", "Chord");
+		waitFor("another MIDI effect", [&] { return text("patch") == "Chord"; });
+		h.record(9600);
+		auto notes = h.takeSent();
+		size_t ons = 0;
+		for (const auto &n : notes) ons += n.on;
+		CHECK(ons >= 3, "the held key plays the chord: %zu", ons);
+		h.note(57, false);
+		h.record(9600);
+		for (const auto &n : h.takeSent()) notes.push_back(n);
+		CHECK(balanced(notes), "a note hangs");
+	}
 	if (synth) {
 		write(source("tone-a.dsp"));
 		waitFor("typed code plays", [&] { return text("patch") == "Tone A"; });
@@ -199,6 +290,9 @@ int main(int argc, char **argv) {
 		h.record(9600);
 		CHECK(peak(h.record(4800)) > 0.15, "the last patch plays on");
 		h.note(69, false);
+		h.record(4800);
+		write(source("tone-b.dsp"));
+		waitFor("mended code", [&] { return inside("document.getElementById('error').hidden") == "1"; });
 	}
 
 	// the project, reopened without a window
@@ -208,25 +302,65 @@ int main(int argc, char **argv) {
 	other.input = 0.25f;
 	CHECK(other.load(saved));
 	other.start();
-	const char *name = synth ? "Bright" : "Feedback";
+	const char *name = synth ? "Bright" : midi ? "Velocity" : "Feedback";
 	for (int i = 0; i < 400 && other.paramNamed(name) < 0; ++i) other.idle(), pump(0.02);
 	CHECK(other.paramNamed(name) == h.paramNamed(name), "%s is on another macro", name);
 	pump(0.2);
 	other.idle();
-	if (synth) other.note(69, true);
+	if (synth || midi) other.note(69, true);
 	other.record(9600);
 	const auto x = other.record(9600);
 	if (synth) CHECK(std::abs(peak(x) - 0.2) < 0.02 && std::abs(frequency(x) - 880) < 10, "peak %f, %f Hz", peak(x), frequency(x));
+	else if (midi) CHECK(other.takeSent().size() >= 3, "it plays chords again");
 	else CHECK(peak(x) > 0.01);
 	CHECK(std::search(saved.begin(), saved.end(), std::begin("tall"), std::end("tall") - 1) != saved.end(), "the project keeps the shape");
 	auto broken = saved;
 	broken.resize(broken.size() / 2);
 	CHECK(!other.load(broken), "half a project is refused");
 
+	// publishing: a file, then the catalog
+	inside("(() => { document.getElementById('back').click(); return 1 })()");
+	const auto message = [&] { return text("publish-message"); };
+	click("#publish-button");
+	fill("name", "Made Here");
+	fill("author", "Tester");
+	fill("description", "Made by a test");
+	fs::create_directories(home);
+	const auto file = home / "made.wclap.tar.gz";
+	testwindow::saveTo(file);
+	click("[data-publish=export]");
+	waitFor("saved as a file", [&] { return message().rfind("Saved to ", 0) == 0; });
+	CHECK(fs::file_size(file) > 10000);
+	picture("-publish");
+	fill("user", "tester");
+	inside("(() => { document.querySelector('#publish [name=rights]').checked = true; return 1 })()");
+	click("[data-publish=upload]");
+	waitFor("uploaded", [&] { return message() == "It\'s in the catalog"; });
+	inside("(() => { document.getElementById('publish').close(); document.getElementById('agents').click(); return 1 })()");
+	CHECK(text("instructions").find("breadboard-mcp") != std::string::npos, "%s", text("instructions").c_str());
+	picture("-connect");
 	gui->destroy(h.plugin);
+
+	// the file is a plugin like any other: loaded from it, without the code
+	setVariable("PLUGINCIRCUIT_AUTOLOAD_ARCHIVE", file.string());
+	setVariable("PLUGINCIRCUIT_AUTOLOAD", "breadboard.tester.made-here");
+	TestHost made(bundle, kind);
+	made.input = 0.25f;
+	made.start();
+	CHECK(gui->create(made.plugin, kWindowApi, false) && gui->set_parent(made.plugin, &parent) && gui->show(made.plugin));
+	for (int i = 0; i < 400 && made.paramNamed(name) < 0; ++i) made.idle(), pump(0.02);
+	CHECK(made.paramNamed(name) >= 0, "the exported plugin doesn't load");
+	if (synth || midi) made.note(69, true);
+	made.record(9600);
+	if (midi) CHECK(made.takeSent().size() >= 3, "the exported plugin plays no notes");
+	else CHECK(peak(made.record(9600)) > 0.01, "the exported plugin is silent");
+	gui->destroy(made.plugin);
+	made.stop();
+
 	testwindow::close(parent);
 	h.stop();
 	other.stop();
+	server.kill();
 	std::error_code ec;
 	fs::remove_all(home, ec);
 	checkAudioAllocations();

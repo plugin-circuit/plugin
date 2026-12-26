@@ -5,6 +5,8 @@
 
 #include "gui/Editor.h"
 
+#include <Platform.h>
+
 #include <bit>
 #include <chrono>
 #include <algorithm>
@@ -14,32 +16,17 @@
 namespace plugincircuit {
 
 // ---- descriptors ------------------------------------------------------------------------------
-static const char *fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
-static const char *instFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+static const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+static const char *const instFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+static const char *const midiFeatures[] = {CLAP_PLUGIN_FEATURE_NOTE_EFFECT, nullptr};
 
-const clap_plugin_descriptor PluginCircuitPlugin::fxDescriptor = {
-	.clap_version = CLAP_VERSION_INIT,
-	.id = "studio.plugincircuit.host.fx",
-	.name = "Plugin Circuit FX",
-	.vendor = "Plugin Circuit",
-	.url = "http://127.0.0.1:7790",
-	.manual_url = "",
-	.support_url = "",
-	.version = PLUGINCIRCUIT_VERSION,
-	.description = "Loads WCLAP effects from the Plugin Circuit catalog",
-	.features = fxFeatures,
-};
-const clap_plugin_descriptor PluginCircuitPlugin::instrumentDescriptor = {
-	.clap_version = CLAP_VERSION_INIT,
-	.id = "studio.plugincircuit.host.synth",
-	.name = "Plugin Circuit Synth",
-	.vendor = "Plugin Circuit",
-	.url = "http://127.0.0.1:7790",
-	.manual_url = "",
-	.support_url = "",
-	.version = PLUGINCIRCUIT_VERSION,
-	.description = "Loads WCLAP instruments from the Plugin Circuit catalog",
-	.features = instFeatures,
+static constexpr clap_plugin_descriptor descriptor(const char *id, const char *name, const char *text, const char *const *features) {
+	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "http://127.0.0.1:7790", "", "", PLUGINCIRCUIT_VERSION, text, features};
+}
+const clap_plugin_descriptor PluginCircuitPlugin::descriptors[3] = {
+	descriptor("studio.plugincircuit.host.fx", "Plugin Circuit FX", "Loads WCLAP effects from the Plugin Circuit catalog", fxFeatures),
+	descriptor("studio.plugincircuit.host.synth", "Plugin Circuit Synth", "Loads WCLAP instruments from the Plugin Circuit catalog", instFeatures),
+	descriptor("studio.plugincircuit.host.midi", "Plugin Circuit MIDI", "Loads WCLAP MIDI effects from the Plugin Circuit catalog", midiFeatures),
 };
 
 // ---- C trampolines ------------------------------------------------------------------------------
@@ -114,9 +101,10 @@ struct PluginGlue {
 	};
 };
 
-PluginCircuitPlugin::PluginCircuitPlugin(const clap_host *host, bool instrument) : host_(host), instrument_(instrument) {
+PluginCircuitPlugin::PluginCircuitPlugin(const clap_host *host, Kind kind)
+	: host_(host), kind_(kind), silentOutput_(kind == Kind::Midi && breadboard::platform::isAudioUnit()), workbench_(*this, host) {
 	plugin_ = clap_plugin{
-		.desc = instrument ? &instrumentDescriptor : &fxDescriptor,
+		.desc = &descriptors[size_t(kind)],
 		.plugin_data = this,
 		.init = [](const clap_plugin *p) { return PluginGlue::self(p)->init(); },
 		.destroy = [](const clap_plugin *p) { PluginGlue::self(p)->destroy(); },
@@ -137,8 +125,9 @@ PluginCircuitPlugin::PluginCircuitPlugin(const clap_host *host, bool instrument)
 			return reinterpret_cast<const clap_event_header *>(b->storage.data() + b->offsets[i]);
 		},
 	};
-	takeoverIn_.list = innerIn_.list;
+	takeoverIn_.list = missedIn_.list = innerIn_.list;
 	takeoverIn_.list.ctx = &takeoverIn_;
+	missedIn_.list.ctx = &missedIn_;
 	innerOut_ = clap_output_events{.ctx = this, .try_push = &PluginCircuitPlugin::innerOutTryPush};
 	for (auto &v : macroValues_) v.store(0);
 	ownedMacros_ = std::make_unique<MacroMap>();
@@ -174,6 +163,8 @@ bool PluginCircuitPlugin::init() {
 	innerIn_.offsets.reserve(4096);
 	takeoverIn_.storage.reserve((1 << 16) + 16 * 128 * sizeof(clap_event_note));
 	takeoverIn_.offsets.reserve(4096 + 16 * 128);
+	missedIn_.storage.reserve(1 << 14);
+	missedIn_.offsets.reserve(256);
 	return true;
 }
 
@@ -199,6 +190,7 @@ bool PluginCircuitPlugin::activate(double sampleRate, uint32_t minFrames, uint32
 	if (current_ && !current_->inner->activate(sampleRate, minFrames, maxFrames))
 		setStatus(Status::Error, "inner plugin failed to activate");
 	active_ = true;
+	workbench_.setAudio(true, sampleRate);
 	return true;
 }
 
@@ -213,6 +205,7 @@ void PluginCircuitPlugin::deactivate() {
 	unlockInner();
 	if (current_) current_->inner->deactivate();
 	active_ = false;
+	workbench_.setAudio(false, sampleRate_);
 	housekeeping();
 }
 
@@ -229,6 +222,8 @@ void PluginCircuitPlugin::stopProcessing() {
 	}
 	audioStarted_ = nullptr;
 	held_.clear();
+	sent_.clear();
+	missedIn_.clear();
 	unlockInner();
 	processing_ = false;
 }
@@ -245,7 +240,7 @@ void PluginCircuitPlugin::passThrough(const clap_process *p) {
 	auto &out = p->audio_outputs[0];
 	for (uint32_t c = 0; c < out.channel_count; ++c) {
 		float *dst = out.data32[c];
-		const float *src = (!instrument_ && p->audio_inputs_count > 0 && c < p->audio_inputs[0].channel_count)
+		const float *src = (kind_ == Kind::Effect && p->audio_inputs_count > 0 && c < p->audio_inputs[0].channel_count)
 		                       ? p->audio_inputs[0].data32[c] : nullptr;
 		if (src && src != dst) std::memcpy(dst, src, sizeof(float) * p->frames_count);
 		else if (!src) std::memset(dst, 0, sizeof(float) * p->frames_count);
@@ -284,6 +279,11 @@ void PluginCircuitPlugin::translateEvents(const clap_input_events *in, Slot *slo
 	if (!slot && !drainUi) { // the main thread is swapping the plugin: only keep the DAW's macro values, unless owned
 		for (uint32_t i = 0, n = in ? in->size(in) : 0; i < n; ++i) {
 			auto *h = in->get(in, i);
+			if (noteOf(h)) { // for the next block: a lost note-off would sound on
+				const auto at = missedIn_.storage.size();
+				missedIn_.push(h);
+				if (missedIn_.storage.size() > at) reinterpret_cast<clap_event_header *>(missedIn_.storage.data() + at)->time = 0;
+			}
 			if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) continue;
 			auto *e = reinterpret_cast<const clap_event_param_value *>(h);
 			if (e->param_id < kNumMacros && gestures_.macroOwner(e->param_id) == Owner::None) macroValues_[e->param_id].store(e->value);
@@ -307,6 +307,15 @@ void PluginCircuitPlugin::translateEvents(const clap_input_events *in, Slot *slo
 		                  -1, 0, 0, int16_t(ui.id), ui.value};
 		innerIn_.push(&n.header);
 		held_.apply(*noteOf(&n.header));
+	}
+	if (drainNotes) {
+		for (uint32_t i = 0, n = missedIn_.list.size(&missedIn_.list); i < n; ++i) {
+			const auto *h = missedIn_.list.get(&missedIn_.list, i);
+			if (showDawNotes_.load(std::memory_order_relaxed)) noteForKeyboard(h);
+			held_.apply(*noteOf(h));
+			innerIn_.push(h);
+		}
+		missedIn_.clear();
 	}
 	if (!in) return;
 	auto count = in->size(in);
@@ -374,7 +383,41 @@ bool PluginCircuitPlugin::innerOutTryPush(const clap_output_events *list, const 
 		}
 		return true;
 	}
+	if (self->kind_ == Kind::Midi) {
+		self->sendNote(h);
+		return true;
+	}
 	return out ? out->try_push(out, h) : true; // notes, MIDI
+}
+
+void PluginCircuitPlugin::sendNote(const clap_event_header *h) {
+	union {
+		clap_event_header header;
+		clap_event_note note;
+		clap_event_note_expression expression;
+		clap_event_midi midi;
+	} e;
+	if (!outerOut_ || h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->size > sizeof(e)) return;
+	std::memcpy(&e, h, h->size);
+	// the plugin may have a port for each channel, we have one
+	if (h->type == CLAP_EVENT_MIDI) e.midi.port_index = 0;
+	else if (h->type == CLAP_EVENT_NOTE_EXPRESSION) e.expression.port_index = 0;
+	else if (h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF || h->type == CLAP_EVENT_NOTE_CHOKE) e.note.port_index = 0;
+	else return;
+	if (const auto n = noteOf(h)) {
+		sent_.apply(*n);
+		workbench_.sent(n->key, n->velocity, h->time);
+	}
+	outerOut_->try_push(outerOut_, &e.header);
+}
+
+// Nobody else would end the notes a MIDI effect started once it is gone
+void PluginCircuitPlugin::endSentNotes() {
+	const auto sounding = sent_;
+	sounding.each([&](int channel, int key, float) {
+		const auto off = noteEvent(channel, key, 0);
+		sendNote(&off.header);
+	});
 }
 
 const clap_event_transport *PluginCircuitPlugin::transportFor(const clap_process *p) {
@@ -443,35 +486,41 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 	if (slot != audioStarted_) {
 		if (audioStarted_ && audioStarted_->started) leaving = audioStarted_;
 		audioStarted_ = slot;
+		if (kind_ == Kind::Midi) endSentNotes();
 	}
+	workbench_.beginBlock();
 	auto leave = [&] {
 		leaving->inner->stopProcessing();
 		leaving->started = false;
 		leaving = nullptr;
 	};
 	if (slot && !slot->started && slot->inner->isActive()) slot->started = slot->inner->startProcessing();
-	if (leaving && !(slot && slot->started && slot->patch && leaving->patch && p->audio_outputs_count)) leave();
+	const bool takesOver = leaving && slot && slot->started && slot->patch && leaving->patch;
+	if (leaving && !(takesOver && kind_ != Kind::Midi && p->audio_outputs_count)) leave();
 
 	takeoverIn_.clear();
-	if (leaving) held_.each([&](int channel, int key, float velocity) {
+	if (takesOver) held_.each([&](int channel, int key, float velocity) {
 			const auto on = noteEvent(channel, key, velocity);
 			takeoverIn_.push(&on.header);
 		});
 	translateEvents(p->in_events, slot, map, true, true);
-	if (leaving)
+	if (takesOver)
 		for (uint32_t i = 0, n = innerIn_.list.size(&innerIn_.list); i < n; ++i) takeoverIn_.push(innerIn_.list.get(&innerIn_.list, i));
 	if (p->transport) {
 		songPlays_.store(p->transport->flags & CLAP_TRANSPORT_IS_PLAYING, std::memory_order_relaxed);
 		songTempo_.store(p->transport->flags & CLAP_TRANSPORT_HAS_TEMPO ? p->transport->tempo : 0, std::memory_order_relaxed);
 	}
 	clap_process_status status = CLAP_PROCESS_CONTINUE; // the WCLAP's status (its tail / sleep), when it ran
-	if (!slot || !slot->started || p->audio_outputs_count == 0) {
+	if (!slot || !slot->started || (p->audio_outputs_count == 0 && kind_ != Kind::Midi)) {
 		passThrough(p);
+		if (kind_ == Kind::Midi) // notes pass, as sound does through an effect
+			for (uint32_t i = 0, n = innerIn_.list.size(&innerIn_.list); i < n; ++i) sendNote(innerIn_.list.get(&innerIn_.list, i));
 	} else {
-		auto &out = p->audio_outputs[0];
+		const clap_audio_buffer none{};
+		const auto &out = p->audio_outputs_count ? p->audio_outputs[0] : none; // a MIDI effect has none
 		const float *const *in = nullptr;
 		uint32_t inChannels = 0;
-		if (!instrument_ && p->audio_inputs_count > 0) {
+		if (kind_ == Kind::Effect && p->audio_inputs_count > 0) {
 			in = p->audio_inputs[0].data32;
 			inChannels = p->audio_inputs[0].channel_count;
 		}
@@ -482,7 +531,7 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 			leaving->inner->process(in, inChannels, fade, 2, p->frames_count, p->steady_time, transport, &innerIn_.list, &nowhere);
 		}
 		status = slot->inner->process(in, inChannels, out.data32, out.channel_count, p->frames_count, p->steady_time,
-		                              transport, leaving ? &takeoverIn_.list : &innerIn_.list, &innerOut_);
+		                              transport, takesOver ? &takeoverIn_.list : &innerIn_.list, &innerOut_);
 		if (leaving) {
 			const float step = 1.0f / float(std::max(p->frames_count, 1u));
 			for (uint32_t c = 0; c < std::min(out.channel_count, 2u); ++c)
@@ -496,6 +545,10 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 			tailNotify_.store(true, std::memory_order_relaxed);
 		}
 	}
+	if (silentOutput_ && p->audio_outputs_count)
+		for (uint32_t c = 0; c < p->audio_outputs[0].channel_count; ++c) std::memset(p->audio_outputs[0].data32[c], 0, sizeof(float) * p->frames_count);
+	const bool sounds = kind_ != Kind::Midi && p->audio_outputs_count > 0;
+	workbench_.endBlock(sounds ? p->audio_outputs[0].data32 : nullptr, sounds ? p->audio_outputs[0].channel_count : 0, p->frames_count);
 	if (tailNotify_.exchange(false, std::memory_order_relaxed) && hostTail_) hostTail_->changed(host_);
 	lastStatus_.store(status, std::memory_order_relaxed);
 	unlockInner();
@@ -517,17 +570,17 @@ const void *PluginCircuitPlugin::getExtension(const char *id) {
 	return nullptr;
 }
 
-uint32_t PluginCircuitPlugin::audioPortsCount(bool isInput) const { return isInput ? (instrument_ ? 0 : 1) : 1; }
+uint32_t PluginCircuitPlugin::audioPortsCount(bool isInput) const { return hasAudioPort(isInput) ? 1 : 0; }
 
 bool PluginCircuitPlugin::audioPortsGet(uint32_t index, bool isInput, clap_audio_port_info *info) const {
-	if (index != 0 || (isInput && instrument_)) return false;
+	if (index != 0 || !hasAudioPort(isInput)) return false;
 	*info = {};
 	info->id = isInput ? 0 : 1;
 	std::snprintf(info->name, sizeof(info->name), "%s", isInput ? "Input" : "Output");
 	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
 	info->channel_count = 2;
 	info->port_type = CLAP_PORT_STEREO;
-	info->in_place_pair = instrument_ ? CLAP_INVALID_ID : (isInput ? 1 : 0);
+	info->in_place_pair = kind_ != Kind::Effect ? CLAP_INVALID_ID : (isInput ? 1 : 0);
 	return true;
 }
 
@@ -536,7 +589,7 @@ uint32_t PluginCircuitPlugin::notePortsCount(bool isInput) const { return isInpu
 bool PluginCircuitPlugin::notePortsGet(uint32_t index, bool isInput, clap_note_port_info *info) const {
 	if (index != 0) return false;
 	*info = {};
-	info->id = isInput ? 0 : 1;
+	info->id = isInput || kind_ == Kind::Midi ? 0 : 1; // clap-wrapper's AU looks for a note's port index among the ids
 	info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
 	info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
 	std::snprintf(info->name, sizeof(info->name), "%s", isInput ? "Notes In" : "Notes Out");

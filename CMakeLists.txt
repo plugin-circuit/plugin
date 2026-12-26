@@ -97,7 +97,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	else()
 		FetchContent_Declare(breadboard
 			GIT_REPOSITORY https://github.com/plugin-circuit/breadboard
-			GIT_TAG b22e9cfe3e30ef2a821357d2fdad2c923a8e53a7
+			GIT_TAG ebb7e076ca8d4c2fd21ef440b6ae3ffe55ca22fd
 			SOURCE_SUBDIR do-not-add) # it builds on this repo: only its files are used
 		FetchContent_MakeAvailable(breadboard)
 		set(BREADBOARD_DIR ${breadboard_SOURCE_DIR})
@@ -174,22 +174,27 @@ add_library(plugincircuit-impl STATIC
 	src/plugin/StateCodec.cpp
 	src/gui/BuilderFiles.cpp
 	src/gui/EditorCore.cpp
+	${BREADBOARD_DIR}/src/AgentServer.cpp
+	${BREADBOARD_DIR}/src/Listen.cpp
 	${BREADBOARD_DIR}/src/Platform.cpp
+	${BREADBOARD_DIR}/src/Workbench.cpp
 	${CMAKE_CURRENT_BINARY_DIR}/generated/HostUiResources.cpp)
 if (APPLE)
-	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_mac.mm)
+	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_mac.mm ${BREADBOARD_DIR}/src/PageWindow_mac.mm ${BREADBOARD_DIR}/src/Upload_mac.mm)
+	set_source_files_properties(${BREADBOARD_DIR}/src/PageWindow_mac.mm ${BREADBOARD_DIR}/src/Upload_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 elseif (WIN32)
-	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_win.cpp)
-	target_link_libraries(plugincircuit-impl PRIVATE comctl32)
+	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_win.cpp ${BREADBOARD_DIR}/src/PageWindow_win.cpp ${BREADBOARD_DIR}/src/Upload_threaded.cpp)
+	target_link_libraries(plugincircuit-impl PRIVATE comctl32 winhttp ws2_32 gdiplus comdlg32 shell32 ole32 user32 gdi32)
 else()
 	find_package(PkgConfig REQUIRED)
 	pkg_check_modules(PLUGINCIRCUIT_GTK REQUIRED IMPORTED_TARGET gtk+-3.0 webkit2gtk-4.1 x11)
-	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_linux.cpp)
+	target_sources(plugincircuit-impl PRIVATE src/gui/Editor_linux.cpp ${BREADBOARD_DIR}/src/PageWindow_linux.cpp ${BREADBOARD_DIR}/src/Upload_threaded.cpp)
+	target_link_libraries(plugincircuit-impl PRIVATE CURL::libcurl)
 	target_link_libraries(plugincircuit-impl PUBLIC PkgConfig::PLUGINCIRCUIT_GTK)
 endif()
 target_link_libraries(plugincircuit-impl PUBLIC plugincircuit-core clap)
 target_include_directories(plugincircuit-impl PRIVATE ${clap-wrapper_SOURCE_DIR}/include)
-target_include_directories(plugincircuit-impl PRIVATE ${BREADBOARD_DIR}/src) # Platform.h
+target_include_directories(plugincircuit-impl PRIVATE ${BREADBOARD_DIR}/src) # Workbench.h, PageWindow.h, Platform.h
 target_compile_definitions(plugincircuit-impl PRIVATE BREADBOARD_RESOURCES="PluginCircuit.resources")
 target_link_libraries(plugincircuit-impl PUBLIC ${CMAKE_DL_LIBS})
 target_compile_definitions(plugincircuit-impl PUBLIC PLUGINCIRCUIT_VERSION="${PROJECT_VERSION}")
@@ -236,21 +241,44 @@ if (APPLE)
 	endforeach()
 endif()
 
+# clap-wrapper lists the plugins for the AUv2 once, when this helper is built: again when the list changes
+if (APPLE)
+	set_property(TARGET PluginCircuit_auv2-build-helper APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/Factory.cpp)
+endif()
+
+# what an AI agent runs to reach the Build view (the breadboard repo's mcp/)
+add_executable(breadboard-mcp ${BREADBOARD_DIR}/mcp/main.cpp ${BREADBOARD_DIR}/src/Platform.cpp src/core/Paths.cpp)
+target_include_directories(breadboard-mcp PRIVATE ${BREADBOARD_DIR}/src ${CHOC_DIR} src)
+target_compile_definitions(breadboard-mcp PRIVATE BREADBOARD_VERSION="${PROJECT_VERSION}" BREADBOARD_RESOURCES="PluginCircuit.resources")
+if (MSVC)
+	target_compile_options(breadboard-mcp PRIVATE /utf-8 /bigobj)
+	target_link_libraries(breadboard-mcp PRIVATE ws2_32 shell32)
+elseif (NOT APPLE)
+	target_link_libraries(breadboard-mcp PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 foreach(format clap vst3 auv2 standalone standalone_fx)
 	set(target PluginCircuit_${format})
 	if (NOT TARGET ${target})
 		continue()
 	endif()
-	add_dependencies(${target} builder-ui)
+	add_dependencies(${target} builder-ui breadboard-mcp)
 	if (APPLE)
-		set(resources $<TARGET_FILE_DIR:${target}>/../Resources/breadboard) # Platform.cpp's name for it
+		set(resources $<TARGET_FILE_DIR:${target}>/../Resources/breadboard) # Platform.cpp's names
+		set(helper $<TARGET_FILE_DIR:${target}>)
 	else()
 		set(resources $<TARGET_FILE_DIR:${target}>/PluginCircuit.resources)
+		set(helper ${resources})
 	endif()
-	add_custom_command(TARGET ${target} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory ${BUILDER_UI} ${resources} VERBATIM)
-	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${BUILDER_UI}/index.html)
+	add_custom_command(TARGET ${target} POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_directory ${BUILDER_UI} ${resources}
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:breadboard-mcp> ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
+		VERBATIM)
+	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${BUILDER_UI}/index.html $<TARGET_FILE:breadboard-mcp>)
 	if (APPLE) # the linker's signature doesn't cover what was added: DAWs may refuse the bundle
-		add_custom_command(TARGET ${target} POST_BUILD COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../.. VERBATIM)
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND codesign --force --sign - ${helper}/$<TARGET_FILE_NAME:breadboard-mcp>
+			COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../.. VERBATIM)
 		# configuring again may write a new Info.plist without linking: sign that, too
 		add_custom_target(sign-${target} ALL VERBATIM
 			COMMAND sh -c "codesign --verify --deep --strict \"$1\" 2>/dev/null || codesign --force --sign - \"$1\"" sign $<TARGET_FILE_DIR:${target}>/../..)
@@ -452,7 +480,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	target_include_directories(plugincircuit-build-view-test PRIVATE ${CHOC_DIR})
 	target_link_libraries(plugincircuit-build-view-test PRIVATE clap)
 	target_compile_definitions(plugincircuit-build-view-test PRIVATE TEST_BINARY="PluginCircuit" TEST_PLUGIN_ID="studio.plugincircuit.host."
-		TEST_HOST="${BREADBOARD_DIR}/tests/TestHost.h" TEST_WINDOW="${BREADBOARD_DIR}/tests/TestWindow.h")
+		TEST_HOST="${BREADBOARD_DIR}/tests/TestHost.h" TEST_PROCESS="${BREADBOARD_DIR}/tests/Process.h" TEST_WINDOW="${BREADBOARD_DIR}/tests/TestWindow.h")
 	if (APPLE)
 		target_sources(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests/TestWindow_mac.mm)
 		set_source_files_properties(${BREADBOARD_DIR}/tests/TestWindow_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -467,15 +495,20 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 		set(clap_under_test $<TARGET_FILE:PluginCircuit_clap>)
 	endif()
 	add_dependencies(plugincircuit-build-view-test PluginCircuit_clap)
-	foreach(kind synth fx)
+	foreach(kind synth fx midi agent)
 		add_test(NAME build-view-${kind} COMMAND ${window_test_display} $<TARGET_FILE:plugincircuit-build-view-test>
-			${clap_under_test} ${kind} ${BREADBOARD_DIR}/tests/patches ${CMAKE_BINARY_DIR}/build-view-${kind}.png)
+			${clap_under_test} ${kind} ${BREADBOARD_DIR}/tests ${CMAKE_BINARY_DIR}/build-view-${kind}.png ${BUN_EXECUTABLE})
 		set_tests_properties(build-view-${kind} PROPERTIES TIMEOUT 90 ENVIRONMENT
 			"BREADBOARD_TEST_BUN=${BUN_EXECUTABLE};BREADBOARD_TEST_DEVTOOLS=${BREADBOARD_DIR}/tests/devtools.ts")
 	endforeach()
 endif()
 
 if (APPLE AND PLUGINCIRCUIT_BUILD_PLUGIN)
+	add_executable(plugincircuit-au-test ${BREADBOARD_DIR}/tests/au_test.cpp)
+	target_link_libraries(plugincircuit-au-test PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
+	add_dependencies(plugincircuit-au-test PluginCircuit_auv2)
+	add_test(NAME au COMMAND plugincircuit-au-test ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.component PluginCircuit 1 0 2)
+	set_tests_properties(au PROPERTIES TIMEOUT 60)
 	foreach(suffix clap vst3 component app)
 		add_test(NAME signature-${suffix} COMMAND codesign --verify --deep --strict ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.${suffix})
 	endforeach()

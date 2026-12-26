@@ -79,7 +79,6 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
 
 - **FX with a note input** (vocoders, MIDI-triggered effects) and **Synth with a side-chain input** (synths that
   process audio). The latter is also how Logic hosts plugins that need both.
-- **A MIDI FX entry** for arpeggiators and the like, if the catalog needs it.
 
 ## Upstream
 

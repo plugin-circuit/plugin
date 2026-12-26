@@ -400,6 +400,7 @@ void EditorCore::tick() {
 	if (uint64_t s = plugin.pendingInnerResize.exchange(0, std::memory_order_acquire)) applyInnerSize(uint32_t(s >> 32), uint32_t(s));
 	debugHooks();
 	plugin.housekeeping(); // also covers hosts without timer-support
+	plugin.serveAgent();
 	sendPatches();
 }
 
@@ -444,6 +445,8 @@ bool EditorCore::create() {
 		web.reset();
 		return false;
 	}
+	pageWindow = breadboard::PageWindow::create(web->getViewHandle());
+	plugin.openBuild(pageWindow.get());
 	layout();
 
 	// the view this instance was last on (its state), if it still makes sense: no plugin, no plugin views
@@ -466,6 +469,8 @@ void EditorCore::shutdown() {
 	plugin.showDawNotes(false);
 	plugin.showSound(false);
 	stopPlatform();
+	plugin.closeBuild();
+	pageWindow.reset();
 	plugin.uiAllNotesOff(); // notes held on the on-screen keyboard die with the editor
 	timer = {};
 	destroyInnerGui();

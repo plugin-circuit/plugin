@@ -19,6 +19,8 @@
 #include "plugin/Notes.h"
 #include "plugin/StateCodec.h"
 
+#include <Workbench.h> // the breadboard repo's
+
 #include <choc/containers/choc_SingleReaderSingleWriterFIFO.h>
 #include <choc/containers/choc_Value.h>
 #include <clap/clap.h>
@@ -39,12 +41,14 @@ namespace plugincircuit {
 class Editor;
 class Api;
 
-class PluginCircuitPlugin {
-public:
-	static const clap_plugin_descriptor fxDescriptor;
-	static const clap_plugin_descriptor instrumentDescriptor;
+// What a DAW track takes: one plugin for each
+enum class Kind : uint8_t { Effect, Instrument, Midi };
 
-	PluginCircuitPlugin(const clap_host *host, bool instrument);
+class PluginCircuitPlugin final : private breadboard::Workbench::Instance {
+public:
+	static const clap_plugin_descriptor descriptors[3]; // by Kind
+
+	PluginCircuitPlugin(const clap_host *host, Kind kind);
 	~PluginCircuitPlugin();
 	const clap_plugin *clapPlugin() const { return &plugin_; }
 
@@ -57,6 +61,12 @@ public:
 	choc::value::Value buildRequest(const std::string &command, const choc::value::ValueView &args);
 	bool patchLoaded() const { return current_ && current_->patch; }
 	bool hasDraft() const { return !patch_.draft.empty(); }
+	void openBuild(breadboard::PageWindow *window) { buildWindow_ = window; } // the page's hello lets agents in
+	void closeBuild() {
+		workbench_.close();
+		buildWindow_ = nullptr;
+	}
+	void serveAgent() { workbench_.serveAgent(); }
 	void showSound(bool on) { showSound_.store(on, std::memory_order_relaxed); } // the page draws it
 	// A value from our UI for a macro (normalized) or an inner parameter, with its gesture phase (docs/MESSAGING.md).
 	void uiEdit(bool macro, uint32_t id, double value, Phase phase);
@@ -67,7 +77,9 @@ public:
 	void uiRenameMacro(uint32_t slot, const std::string &name);
 	void uiAutoMap();
 	void uiSetTransport(bool playing); // the fallback transport, used only when the host sends none
-	bool isInstrument() const { return instrument_; }
+	Kind kind() const { return kind_; }
+	const char *kindName() const { return kind_ == Kind::Instrument ? "synth" : kind_ == Kind::Midi ? "midi" : "effect"; }
+	bool fits(const std::string &catalogType) const; // whether this track can use such a plugin
 	// DSP load, as JUCE's AudioProcessLoadMeasurer: the time a block took over the block's real-time duration. The
 	// audio thread only adds to these (relaxed atomics, no lock); the settings page reads deltas ~10 times a second.
 	struct Performance {
@@ -164,6 +176,14 @@ private:
 	// drainUi: macro/param/gesture UI events; drainNotes: UI notes (only real process blocks, never params flush)
 	void translateEvents(const clap_input_events *in, Slot *slot, const MacroMap *map, bool drainUi, bool drainNotes);
 	void passThrough(const clap_process *process);
+	void sendNote(const clap_event_header *h); // from a MIDI effect to the DAW
+	void endSentNotes();
+	// for the workbench
+	choc::value::Value describe() const override;
+	std::string turn(const std::string &control, std::optional<double> value) override;
+	void play(uint32_t key, bool on) override { uiNote(int16_t(key), 0.8, on); }
+	bool takesNotes() const override { return kind_ != Kind::Effect; }
+	std::string pageAway() const override;
 	void lockInner();
 	void unlockInner() { innerLock_.clear(std::memory_order_release); }
 	void setStatus(Status s, std::string message = {});
@@ -171,7 +191,9 @@ private:
 
 	clap_plugin plugin_;
 	const clap_host *host_;
-	const bool instrument_;
+	const Kind kind_;
+	const bool silentOutput_; // clap-wrapper's AU takes the sample rate from an audio output, so a MIDI effect needs one there
+	bool hasAudioPort(bool input) const { return input ? kind_ == Kind::Effect : kind_ != Kind::Midi || silentOutput_; }
 	const clap_host_params *hostParams_ = nullptr;
 	const clap_host_state *hostState_ = nullptr;
 	const clap_host_latency *hostLatency_ = nullptr;
@@ -211,9 +233,12 @@ private:
 	std::string patchError_;
 	uint64_t patchRevision_ = 1;  // the DAW loaded a state: the page shows its code
 	std::optional<LoadJob> nextPatch_; // compiled while another load ran: the newest
+	breadboard::PageWindow *buildWindow_ = nullptr;
+	breadboard::Workbench workbench_; // publishing and agents
 
 	// A patch taking over from another: for one block both play, crossfaded, and keys held down play on in the new one.
 	NoteTable held_;                            // audio thread
+	NoteTable sent_;                            // audio thread: what a MIDI effect started and hasn't ended
 	std::array<std::vector<float>, 2> fade_;    // allocated in activate()
 	void finishPatchBlock(float *const *out, uint32_t channels, uint32_t frames);
 	// the newest output, mono, for the page's live view. Written over without waiting: a picture may hold a few
@@ -354,7 +379,7 @@ private:
 		clap_input_events list;
 		void clear() { storage.clear(); offsets.clear(); }
 		void push(const clap_event_header *e);
-	} innerIn_, takeoverIn_; // takeoverIn_: the held keys, then innerIn_
+	} innerIn_, takeoverIn_, missedIn_; // takeoverIn_: the held keys, then innerIn_; missedIn_: notes that came during a swap
 	const clap_output_events *outerOut_ = nullptr; // valid during process
 	clap_output_events innerOut_;
 	static bool innerOutTryPush(const clap_output_events *list, const clap_event_header *event);

@@ -7,6 +7,8 @@
 #include "gui/Editor.h"
 #include "gui/EditorLayout.h"
 
+#include <PageWindow.h> // the breadboard repo's
+
 #include <choc/gui/choc_MessageLoop.h>
 #include <choc/gui/choc_WebView.h>
 #if defined(__linux__) // X11's macros, which came with it
@@ -100,6 +102,7 @@ protected:
 	bool keyboardOpen() const { return keyboardHeight > 0; }
 
 	std::unique_ptr<choc::ui::WebView> web;
+	std::unique_ptr<breadboard::PageWindow> pageWindow; // for the Build view: saving, pictures, the browser
 	choc::messageloop::Timer timer;
 	bool inLayout = false;
 	layout::Size lastFromHost; // as the host gave it

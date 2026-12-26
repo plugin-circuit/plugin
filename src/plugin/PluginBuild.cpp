@@ -3,12 +3,18 @@
 #include "core/Util.h"
 #include "plugin/PluginCircuitPlugin.h"
 
+#include <Platform.h>
 #include <choc/memory/choc_Base64.h>
 
 #include <algorithm>
 #include <cmath>
 
 namespace plugincircuit {
+
+bool PluginCircuitPlugin::fits(const std::string &type) const {
+	if (type.empty()) return true;
+	return kind_ == (type == "instrument" ? Kind::Instrument : type == "note-effect" ? Kind::Midi : Kind::Effect);
+}
 
 using choc::value::Value;
 using choc::value::ValueView;
@@ -35,6 +41,40 @@ void PluginCircuitPlugin::finishPatchBlock(float *const *out, uint32_t channels,
 		scope_[(at + i) % scope_.size()].store(sum * scale, std::memory_order_relaxed);
 	}
 	scopeAt_.store(at + frames, std::memory_order_release);
+}
+
+// ---- the workbench ---------------------------------------------------------------------------------------------
+
+Value PluginCircuitPlugin::describe() const {
+	const auto controls = patchControls();
+	auto *table = paramTable();
+	auto out = choc::value::createObject({}, "plugin", std::string(plugin_.desc->name), "kind", std::string(kindName()));
+	out.addMember("accepts", choc::value::createArray(1, [&](uint32_t) { return std::string(kindName()); }));
+	out.addMember("host", std::string(host_->name ? host_->name : ""));
+	out.addMember("running", patchLoaded() ? patch_.name : std::string());
+	out.addMember("song", choc::value::createObject({}, "playing", songPlays_.load(std::memory_order_relaxed), "tempo", songTempo_.load(std::memory_order_relaxed)));
+	out.addMember("controls", choc::value::createArray(uint32_t(controls.size()), [&](uint32_t i) {
+		              const auto &p = table->info(controls[i]);
+		              return choc::value::createObject({}, "name", p.name, "value", table->value(controls[i]), "min", p.minValue, "max", p.maxValue);
+	              }));
+	return out;
+}
+
+std::string PluginCircuitPlugin::turn(const std::string &name, std::optional<double> wanted) {
+	if (!patchLoaded()) return "No patch is running";
+	const auto *table = paramTable();
+	for (const auto i : patchControls()) {
+		const auto &p = table->info(i);
+		if (p.name != name) continue;
+		const double value = std::clamp(wanted.value_or(p.defaultValue), p.minValue, p.maxValue);
+		for (const auto phase : {Phase::Begin, Phase::Update, Phase::End}) uiEdit(false, p.id, value, phase);
+		return {};
+	}
+	return "There is no control named \"" + name + "\"";
+}
+
+std::string PluginCircuitPlugin::pageAway() const {
+	return showSound_.load(std::memory_order_relaxed) ? "" : "Plugin Circuit shows another view. Ask the user to click Build in its window.";
 }
 
 // ---- main thread ------------------------------------------------------------------------------------------------
@@ -75,6 +115,7 @@ Value PluginCircuitPlugin::pollBuild(const ValueView &args) {
 	out.addMember("peak", choc::value::createArray(2, [&](uint32_t c) { return double(peak_[c].exchange(0, std::memory_order_relaxed)); }));
 	out.addMember("values", choc::value::createArray(count, [&](uint32_t i) { return table->value(controls[i]); }));
 	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return paramTextCached(table->info(controls[i]).id, table->value(controls[i])); }));
+	workbench_.addTo(out);
 	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != patchRevision_) {
 		out.addMember("source", patch_.draft);
 		out.addMember("interface", describeInterface());
@@ -94,15 +135,17 @@ Value PluginCircuitPlugin::buildRequest(const std::string &command, const ValueV
 	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
 	auto number = [&](const char *name) { return args[name].getWithDefault<double>(0); };
 	if (command == "poll") return pollBuild(args);
+	if (workbench_.request(command, args)) return {};
 	if (command == "hello") {
-		auto hello = choc::value::createObject({}, "home", instrument_ ? "synth" : "effect", "app", false, "embedded", true, "firstTime", false,
+		if (buildWindow_) workbench_.open(buildWindow_);
+		auto hello = choc::value::createObject({}, "home", std::string(kindName()), "app", false, "embedded", true, "firstTime", false,
 		                                       "source", patch_.draft, "interface", describeInterface(), "compiled",
 		                                       patchLoaded() ? patch_.source : std::string(), "playing", patchLoaded());
 		hello.addMember("revision", int64_t(patchRevision_));
 		hello.addMember("version", std::string(PLUGINCIRCUIT_VERSION));
 		hello.addMember("api", Paths::apiBase());
-		hello.addMember("helper", std::string());
-		hello.addMember("publisher", choc::value::createObject({}));
+		hello.addMember("helper", breadboard::platform::text(breadboard::platform::helper()));
+		hello.addMember("publisher", breadboard::Workbench::publisher());
 		return hello;
 	}
 	if (command == "scope") {

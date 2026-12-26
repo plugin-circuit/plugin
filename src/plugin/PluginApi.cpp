@@ -89,7 +89,7 @@ void PluginCircuitPlugin::registerApi(Api &api) {
 			                     message = statusMessage_;
 		                     }
 		                     auto v = choc::value::createObject("Plugin", "status", std::string(statusNames[status_.load()]), "message", message,
-		                                                        "progress", downloadProgress_.load(), "instrument", instrument_,
+		                                                        "progress", downloadProgress_.load(), "kind", std::string(kindName()),
 		                                                        "apiBase", Paths::apiBase(), "moduleError", moduleError());
 		                     if (current_) {
 			                     auto &m = current_->meta;
@@ -110,7 +110,7 @@ void PluginCircuitPlugin::registerApi(Api &api) {
 			                     v.addMember("missing", Value());
 		                     auto installed = choc::value::createEmptyArray();
 		                     for (auto &p : installedPlugins())
-			                     if ((p.type == "instrument") == instrument_ || p.type.empty())
+			                     if (fits(p.type))
 				                     installed.addArrayElement(choc::value::createObject("I", "id", p.id, "name", p.name, "vendor", p.vendor,
 				                                                                         "type", p.type, "sha256", p.sha256));
 		                     v.addMember("installed", installed);

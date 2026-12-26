@@ -52,6 +52,7 @@ static std::string helperOf(const std::string &plugin) {
 
 // What Publish saved is a plugin like any other: loaded from the file, without the code
 static int exportedPlugin(const std::string &bundle, const std::string &kind, const char *control) {
+	testwindow::start();
 	countAudioAllocations();
 	TestHost h(bundle, kind);
 	h.input = 0.25f;

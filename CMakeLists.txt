@@ -97,7 +97,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	else()
 		FetchContent_Declare(breadboard
 			GIT_REPOSITORY https://github.com/plugin-circuit/breadboard
-			GIT_TAG c2e0ce063b0eb286856476eb23d6ade7530ce106
+			GIT_TAG 3c7935be5525f1181e70501e2486a470a8d31606
 			SOURCE_SUBDIR do-not-add) # it builds on this repo: only its files are used
 		FetchContent_MakeAvailable(breadboard)
 		set(BREADBOARD_DIR ${breadboard_SOURCE_DIR})

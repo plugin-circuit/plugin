@@ -25,6 +25,7 @@ struct PatchState {
 	std::string ui;               // its custom interface, an HTML page; empty for none
 	std::string view = "generic"; // or "custom"
 	std::string visual = "off";   // the live view: "wave" or "spectrum"
+	std::string shape = "auto";   // of its window with the generic sliders: "square", "classic", "wide" or "tall"
 	std::shared_ptr<const std::vector<uint8_t>> module;
 };
 

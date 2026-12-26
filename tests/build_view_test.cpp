@@ -137,6 +137,19 @@ int main(int argc, char **argv) {
 	inside("document.querySelector('[data-panel=graphics]').click()");
 	CHECK(shown("graphics") && !shown("editor"));
 	picture("-sliders");
+	const auto choose = [&](const char *id, const char *value) {
+		inside(std::string("(() => { const s = document.getElementById('") + id + "'); s.value = '" + value + "'; s.dispatchEvent(new document.defaultView.Event('change')); return 1 })()");
+	};
+	choose("visual", "wave");
+	inside("document.getElementById('back').click()");
+	for (const auto &[shape, ratio] : {std::pair{"square", 1.0}, {"classic", 640.0 / 480}, {"wide", 2.0}, {"tall", 400.0 / 600}}) {
+		choose("shape", shape);
+		const double is = std::atof(inside("(r => String(r.width / r.height))(document.getElementById('interface').getBoundingClientRect())").c_str());
+		CHECK(std::abs(is - ratio) < 0.02, "%s is %f", shape, is);
+		CHECK(inside("(() => { const a = document.querySelector('aside').getBoundingClientRect(), r = document.getElementById('interface').getBoundingClientRect(); return r.top >= a.top - 1 && r.bottom <= a.bottom + 1 && r.left >= a.left && r.right <= a.right })()") == "1", "%s fits", shape);
+		picture((std::string("-") + shape).c_str());
+	}
+	inside("document.querySelector('[data-panel=graphics]').click()");
 	inside("document.querySelector('.tabs [data-view=custom]').click()");
 	waitFor("a design of its own", [&] { return inside("document.querySelectorAll('#custom iframe').length") == "1"; });
 	CHECK(inside("document.querySelector('#page-editor .cm-content').textContent.includes('plugin.params')") == "1");
@@ -205,6 +218,7 @@ int main(int argc, char **argv) {
 	const auto x = other.record(9600);
 	if (synth) CHECK(std::abs(peak(x) - 0.2) < 0.02 && std::abs(frequency(x) - 880) < 10, "peak %f, %f Hz", peak(x), frequency(x));
 	else CHECK(peak(x) > 0.01);
+	CHECK(std::search(saved.begin(), saved.end(), std::begin("tall"), std::end("tall") - 1) != saved.end(), "the project keeps the shape");
 	auto broken = saved;
 	broken.resize(broken.size() / 2);
 	CHECK(!other.load(broken), "half a project is refused");

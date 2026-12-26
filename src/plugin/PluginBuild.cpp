@@ -56,7 +56,7 @@ std::vector<size_t> PluginCircuitPlugin::patchControls() const {
 }
 
 Value PluginCircuitPlugin::describeInterface() const {
-	return choc::value::createObject({}, "ui", patch_.ui, "view", patch_.view, "visual", patch_.visual);
+	return choc::value::createObject({}, "ui", patch_.ui, "view", patch_.view, "visual", patch_.visual, "shape", patch_.shape);
 }
 
 Value PluginCircuitPlugin::pollBuild(const ValueView &args) {
@@ -115,6 +115,7 @@ Value PluginCircuitPlugin::buildRequest(const std::string &command, const ValueV
 		patch_.ui = text("ui");
 		patch_.view = text("view");
 		patch_.visual = text("visual");
+		patch_.shape = text("shape");
 		markDirty();
 	} else if (command == "draft") {
 		patch_.draft = text("source");

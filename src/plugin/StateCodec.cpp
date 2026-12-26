@@ -58,7 +58,7 @@ std::vector<uint8_t> encodeState(const HostState &s) {
 	const auto &p = s.patch;
 	if (!p.draft.empty() || p.module)
 		json.addMember("patch", choc::value::createObject("Patch", "draft", p.draft, "source", p.source, "name", p.name, "ui", p.ui,
-		                                                  "view", p.view, "visual", p.visual));
+		                                                  "view", p.view, "visual", p.visual, "shape", p.shape));
 	auto text = choc::json::toString(json, false);
 
 	std::vector<uint8_t> out = {'P', 'L', 'C', 'I'};
@@ -150,6 +150,7 @@ std::optional<HostState> decodeState(const std::vector<uint8_t> &in, std::string
 			s.patch.ui = str(p, "ui");
 			if (str(p, "view") == "custom") s.patch.view = "custom";
 			if (const auto v = str(p, "visual"); v == "wave" || v == "spectrum") s.patch.visual = v;
+			if (const auto v = str(p, "shape"); v == "square" || v == "classic" || v == "wide" || v == "tall") s.patch.shape = v;
 		}
 		if (version >= 2 && j.hasObjectMember("instance")) s.instance = settings::sanitize(Scope::Instance, j["instance"]);
 		if (j.hasObjectMember("innerParams") && j["innerParams"].isArray())

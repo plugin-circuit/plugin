@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
 	inside("document.querySelector('#start [data-example=\"" + first + "\"]').click()");
 	waitFor("the first patch plays", [&] { return text("patch") == first; });
 	CHECK(page("document.body.dataset.view") == "build", "the view stays");
-	CHECK(page("document.getElementById('slotName').textContent") == first, "the header names it");
+	waitFor("the header names it", [&] { return page("document.getElementById('slotName').textContent") == first; });
 
 	auto from = h.position();
 	if (synth) h.note(57, true);

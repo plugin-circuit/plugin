@@ -16,6 +16,7 @@ std::mutex mutex;
 std::condition_variable wake;
 std::thread worker;
 bool stopping = false, now = false, running = false;
+bool exited = false; // the process ends and the mutex goes: clap-wrapper may call the entry's deinit even later
 int wanted = 0;
 CatalogHealth::Status current;
 std::atomic<uint64_t> versionCounter{1};
@@ -80,6 +81,7 @@ void CatalogHealth::checkNow() {
 }
 
 void CatalogHealth::shutdown() {
+	if (exited) return;
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		stopping = true;
@@ -92,7 +94,10 @@ void CatalogHealth::shutdown() {
 
 // the thread must not outlive the library: joined at exit should the host never call the entry's deinit
 struct JoinAtExit {
-	~JoinAtExit() { CatalogHealth::shutdown(); }
+	~JoinAtExit() {
+		CatalogHealth::shutdown();
+		exited = true;
+	}
 } joinAtExit;
 
 void CatalogHealth::setIntervals(double online, double first, double max) {

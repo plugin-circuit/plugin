@@ -97,7 +97,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	else()
 		FetchContent_Declare(breadboard
 			GIT_REPOSITORY https://github.com/plugin-circuit/breadboard
-			GIT_TAG 4dffe2acbfcb3a751f8955b11ae106eeac778611
+			GIT_TAG ad3f35a942818b8fea715ab92cc33db7880a4e11
 			SOURCE_SUBDIR do-not-add) # it builds on this repo: only its files are used
 		FetchContent_MakeAvailable(breadboard)
 		set(BREADBOARD_DIR ${breadboard_SOURCE_DIR})
@@ -514,7 +514,7 @@ endif()
 if (APPLE AND PLUGINCIRCUIT_BUILD_PLUGIN)
 	add_executable(plugincircuit-au-test ${BREADBOARD_DIR}/tests/au_test.cpp)
 	target_link_libraries(plugincircuit-au-test PRIVATE "-framework AudioToolbox" "-framework CoreFoundation")
-	add_dependencies(plugincircuit-au-test PluginCircuit_auv2)
+	add_dependencies(plugincircuit-au-test sign-PluginCircuit_auv2)
 	add_test(NAME au COMMAND plugincircuit-au-test ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.component PluginCircuit 1 0 2)
 	set_tests_properties(au PROPERTIES TIMEOUT 60)
 	foreach(suffix clap vst3 component app)

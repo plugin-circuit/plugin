@@ -73,7 +73,7 @@ button.cta { display: inline-flex; align-items: center; gap: 10px; padding: 6px 
 .slot { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-2); }
 
 /* two matching pills: the plugin (left) and the views (right) */
-.plugin-pill, .tabs { height: 38px; background: var(--c-bg); border-radius: var(--r-pill); }
+.plugin-pill, .build-btn, .tabs { height: 38px; background: var(--c-bg); border-radius: var(--r-pill); }
 .plugin-pill {
   display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%;
   padding: 0 10px 0 16px; text-align: left;
@@ -81,6 +81,10 @@ button.cta { display: inline-flex; align-items: center; gap: 10px; padding: 6px 
 .plugin-pill:hover, .plugin-pill[aria-pressed="true"] { background: var(--c-raised); }
 .plugin-pill .chevron { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--c-text-muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--m-fast) var(--m-ease); }
 .plugin-pill[aria-pressed="true"] .chevron { transform: rotate(180deg); }
+.build-btn { display: flex; align-items: center; gap: 7px; flex: none; padding: 0 16px 0 12px; font-size: 13px; color: var(--c-text-muted); }
+.build-btn:hover { background: var(--c-raised); color: var(--c-text); }
+.build-btn[aria-pressed="true"] { background: var(--c-text); color: var(--c-bg); }
+.build-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .slot-empty, .slot-loaded { display: flex; align-items: center; gap: var(--s-2); min-width: 0; }
 .slot-loaded { display: none; }
 body.has-plugin .slot-empty { display: none; }

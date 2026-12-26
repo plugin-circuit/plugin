@@ -105,6 +105,7 @@ function setView(view, tellHost = true) {
   document.body.dataset.view = view;
   for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.view === view));
   $("pluginPill").setAttribute("aria-pressed", String(view === "browse"));
+  $("buildBtn").setAttribute("aria-pressed", String(view === "build"));
   if (view === "browse") { ensurePicker(); command("app.checkCatalog"); } // a fresh answer: it may have gone down
   $("settingsBtn").setAttribute("aria-pressed", String(view === "settings"));
   if (window.__settings) window.__settings.active(view === "settings"); // its stores and stream only while shown
@@ -190,7 +191,7 @@ function render(full) {
   if (plugin && plugin.latency) st.textContent = `${plugin.latency} smp`;
 
   for (const b of document.querySelectorAll(".tabs button"))
-    b.disabled = !plugin && b.dataset.view !== "browse" && b.dataset.view !== "build";
+    b.disabled = !plugin && b.dataset.view !== "browse";
 
   // loader + missing
   $("loaderTitle").textContent = { fetching: "Finding plugin", downloading: "Downloading", compiling: "Compiling WebAssembly" }[s.status] || "Loading";
@@ -565,6 +566,7 @@ function renderInstalled() {
 // ---------------------------------------------------------------- wiring
 for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => setView(b.dataset.view);
 // the plugin pill opens the picker; with a plugin loaded, a second click goes back to it
+$("buildBtn").onclick = () => setView("build");
 $("pluginPill").onclick = () => setView(state.view === "browse" && document.body.classList.contains("has-plugin") ? "plugin" : "browse");
 for (const b of document.querySelectorAll("[data-goto]")) b.onclick = () => setView(b.dataset.goto);
 $("unload").onclick = () => command("plugin.unload");

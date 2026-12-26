@@ -1,8 +1,8 @@
 // The Build view: a patch written in our window becomes the loaded plugin. It plays, keeps its macros and values when the
 // code changes, and comes back with the project without the window. The window is never shown, no audio device is opened.
 // plugincircuit-build-view-test <PluginCircuit.clap> <synth|fx> <breadboard's tests/patches> <picture.png>
-#include "TestHost.h"
-#include "TestWindow.h"
+#include TEST_HOST
+#include TEST_WINDOW
 
 #include <filesystem>
 #include <fstream>
@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
 		CHECK(false, "%s | view %s | status: %s | error: %s", what, page("document.body.dataset.view").c_str(), text("status").c_str(), text("error").c_str());
 	};
 	auto write = [&](const std::string &code) { // as if typed over everything
-		inside("(() => { const c = document.querySelector('.cm-content'); c.focus(); document.getSelection().selectAllChildren(c); "
+		inside("(() => { const c = document.querySelector('#editor .cm-content'); c.focus(); document.getSelection().selectAllChildren(c); "
 		       "document.execCommand('insertText', false, " + literal(code) + "); return 1 })()");
 	};
 
@@ -85,11 +85,20 @@ int main(int argc, char **argv) {
 	CHECK(page("document.querySelector('meta[name=token]') === null") == "1", "the page keeps its secret");
 	page("window.asked = 'waiting'; window.plugincircuitRequest('hello', {}, 'wrong').then(r => window.asked = String(r.ok)); 0");
 	waitFor("others aren't answered", [&] { return page("window.asked") == "false"; });
-	page("document.querySelector('.tabs [data-view=build]').click(); 0");
+	page("document.getElementById('buildBtn').click(); 0");
+	CHECK(page("document.getElementById('buildBtn').getAttribute('aria-pressed')") == "true");
+	// a hidden window runs no animation frames or transitions: the pictures need them done
+	page("document.head.insertAdjacentHTML('beforeend', '<style>*{transition:none!important}</style>'); 0");
+	waitFor("the page", [&] { return page("!!document.getElementById('builder').contentWindow?.document?.querySelector('.cm-content')") == "1"; });
+	page("document.getElementById('builder').contentWindow.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 16); 0");
 	waitFor("the chooser", [&] { return inside("document.getElementById('start').open") == "1"; });
-	CHECK(inside("document.querySelectorAll('#start [data-kind]:enabled').length") == "1");
-	inside(std::string("document.querySelector('#start [data-kind=") + (synth ? "synth" : "effect") + "]').click()");
 	const std::string first = synth ? "Ladder Synth" : "Dub Echo";
+	const auto picture = [&](const char *suffix) {
+		pump(0.4);
+		testwindow::picture(web, std::string(argv[4]).insert(std::strlen(argv[4]) - 4, suffix), timers);
+	};
+	picture("-start");
+	inside("document.querySelector('#start [data-example=\"" + first + "\"]').click()");
 	waitFor("the first patch plays", [&] { return text("patch") == first; });
 	CHECK(page("document.body.dataset.view") == "build", "the view stays");
 	CHECK(page("document.getElementById('slotName').textContent") == first, "the header names it");
@@ -109,8 +118,39 @@ int main(int argc, char **argv) {
 		return inside(std::string("(() => { const s = [...document.querySelectorAll('.control')].find(c => c.textContent.startsWith('") + (synth ? "Cutoff" : "Feedback") +
 		              "')).querySelector('input'); return s.value === s.max || Math.abs(s.valueAsNumber - Number(s.max)) < 1e-3 * Number(s.max) })()") == "1";
 	});
-	pump(0.5);
-	testwindow::picture(web, argv[4], timers);
+	const auto shown = [&](const char *id) { return inside(std::string("document.getElementById('") + id + "').offsetHeight > 0") == "1"; };
+	CHECK(!shown("editor") && !shown("graphics"), "no code until it is asked for");
+	picture("");
+
+	// the editor measures its lines in an animation frame, which a hidden window never runs: moving the cursor makes it do so
+	const auto numbered = [&](const std::string &editor) {
+		inside("(() => { const c = document.querySelector('" + editor + " .cm-content'); for (const [key, keyCode] of [['ArrowDown', 40], ['ArrowUp', 38]]) "
+		       "c.dispatchEvent(new document.defaultView.KeyboardEvent('keydown', {key, keyCode, bubbles: true, cancelable: true})); return 1 })()");
+		pump(0.3);
+		const auto off = inside("(() => { const top = (e) => e.getBoundingClientRect().top; const line = document.querySelectorAll('" + editor + " .cm-line')[9]; "
+		                        "const number = [...document.querySelectorAll('" + editor + " .cm-lineNumbers .cm-gutterElement')].find(e => e.textContent === '10' && e.style.visibility !== 'hidden'); "
+		                        "return String(Math.round(top(number) - top(line))) })()");
+		CHECK(off == "0", "line number 10 is %s px off its line", off.c_str());
+	};
+
+	// graphics: its code, started from a design that works, with the plugin beside it
+	inside("document.querySelector('[data-panel=graphics]').click()");
+	CHECK(shown("graphics") && !shown("editor"));
+	picture("-sliders");
+	inside("document.querySelector('.tabs [data-view=custom]').click()");
+	waitFor("a design of its own", [&] { return inside("document.querySelectorAll('#custom iframe').length") == "1"; });
+	CHECK(inside("document.querySelector('#page-editor .cm-content').textContent.includes('plugin.params')") == "1");
+	pump(0.8);
+	CHECK(inside("document.getElementById('custom-error').hidden") == "1", "%s", text("custom-error").c_str());
+	numbered("#page-editor");
+	picture("-graphics");
+	inside("document.getElementById('back').click()");
+	picture("-own");
+	CHECK(text("graphics-kind") == "Your own design");
+	inside("document.querySelector('[data-panel=sound]').click()");
+	CHECK(shown("editor") && !shown("graphics"));
+	numbered("#editor");
+	picture("-sound");
 
 	if (synth) {
 		write(source("tone-a.dsp"));

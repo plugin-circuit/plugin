@@ -97,7 +97,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	else()
 		FetchContent_Declare(breadboard
 			GIT_REPOSITORY https://github.com/plugin-circuit/breadboard
-			GIT_TAG 632b77b07a6706a821922d7f9e86c11bde8cee56
+			GIT_TAG c2e0ce063b0eb286856476eb23d6ade7530ce106
 			SOURCE_SUBDIR do-not-add) # it builds on this repo: only its files are used
 		FetchContent_MakeAvailable(breadboard)
 		set(BREADBOARD_DIR ${breadboard_SOURCE_DIR})
@@ -444,9 +444,11 @@ target_link_libraries(plugincircuit-render PRIVATE plugincircuit plugincircuit-c
 if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	# the Build view in our window, with the breadboard repo's test host: never shown, no audio device
 	add_executable(plugincircuit-build-view-test tests/build_view_test.cpp)
-	target_include_directories(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests ${CHOC_DIR})
+	# not ${BREADBOARD_DIR}/tests: Windows would take its Process.h for the system's <process.h>
+	target_include_directories(plugincircuit-build-view-test PRIVATE ${CHOC_DIR})
 	target_link_libraries(plugincircuit-build-view-test PRIVATE clap)
-	target_compile_definitions(plugincircuit-build-view-test PRIVATE TEST_BINARY="PluginCircuit" TEST_PLUGIN_ID="studio.plugincircuit.host.")
+	target_compile_definitions(plugincircuit-build-view-test PRIVATE TEST_BINARY="PluginCircuit" TEST_PLUGIN_ID="studio.plugincircuit.host."
+		TEST_HOST="${BREADBOARD_DIR}/tests/TestHost.h" TEST_WINDOW="${BREADBOARD_DIR}/tests/TestWindow.h")
 	if (APPLE)
 		target_sources(plugincircuit-build-view-test PRIVATE ${BREADBOARD_DIR}/tests/TestWindow_mac.mm)
 		set_source_files_properties(${BREADBOARD_DIR}/tests/TestWindow_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

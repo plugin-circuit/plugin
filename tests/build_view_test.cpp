@@ -50,8 +50,41 @@ static std::string helperOf(const std::string &plugin) {
 #endif
 }
 
+// What Publish saved is a plugin like any other: loaded from the file, without the code
+static int exportedPlugin(const std::string &bundle, const std::string &kind, const char *control) {
+	countAudioAllocations();
+	TestHost h(bundle, kind);
+	h.input = 0.25f;
+	h.start();
+	auto *gui = static_cast<const clap_plugin_gui *>(h.plugin->get_extension(h.plugin, CLAP_EXT_GUI));
+	uint32_t width = 0, height = 0;
+	CHECK(gui->create(h.plugin, kWindowApi, false) && gui->get_size(h.plugin, &width, &height));
+	const clap_window parent = testwindow::open(width, height);
+	CHECK(gui->set_parent(h.plugin, &parent) && gui->show(h.plugin));
+	auto timers = [] { TestHost::runTimers(); };
+	auto pump = [&](double seconds) { testwindow::pump(seconds, timers); };
+	for (int i = 0; i < 750 && h.paramNamed(control) < 0; ++i) h.idle(), pump(0.02);
+	CHECK(h.paramNamed(control) >= 0, "the exported plugin doesn't load");
+	if (kind != "fx") h.note(69, true);
+	if (kind == "midi") {
+		h.record(9600);
+		CHECK(h.takeSent().size() >= 3, "the exported plugin plays no notes");
+	} else {
+		h.record(9600);
+		CHECK(peak(h.record(9600)) > 0.01, "the exported plugin is silent");
+	}
+	gui->destroy(h.plugin);
+	testwindow::close(parent);
+	h.stop();
+	checkAudioAllocations();
+	std::fprintf(stderr, "the exported plugin plays\n");
+	std::fflush(stderr);
+	std::_Exit(0);
+}
+
 int main(int argc, char **argv) {
 	CHECK(argc == 6);
+	if (!std::strncmp(argv[2], "exported-", 9)) return exportedPlugin(argv[1], argv[2] + 9, argv[3]);
 	const bool agent = !std::strcmp(argv[2], "agent");
 	const std::string bundle = argv[1], kind = agent ? "synth" : argv[2], tests = argv[3], bun = argv[5];
 	const bool synth = kind == "synth", midi = kind == "midi";
@@ -341,21 +374,13 @@ int main(int argc, char **argv) {
 	picture("-connect");
 	gui->destroy(h.plugin);
 
-	// the file is a plugin like any other: loaded from it, without the code
+	// in a process of its own, like the next start of the DAW (on Windows the plugin sees only the environment it was loaded with)
 	setVariable("PLUGINCIRCUIT_AUTOLOAD_ARCHIVE", file.string());
 	setVariable("PLUGINCIRCUIT_AUTOLOAD", "breadboard.tester.made-here");
-	TestHost made(bundle, kind);
-	made.input = 0.25f;
-	made.start();
-	CHECK(gui->create(made.plugin, kWindowApi, false) && gui->set_parent(made.plugin, &parent) && gui->show(made.plugin));
-	for (int i = 0; i < 400 && made.paramNamed(name) < 0; ++i) made.idle(), pump(0.02);
-	CHECK(made.paramNamed(name) >= 0, "the exported plugin doesn't load");
-	if (synth || midi) made.note(69, true);
-	made.record(9600);
-	if (midi) CHECK(made.takeSent().size() >= 3, "the exported plugin plays no notes");
-	else CHECK(peak(made.record(9600)) > 0.01, "the exported plugin is silent");
-	gui->destroy(made.plugin);
-	made.stop();
+	Process exported({argv[0], bundle, "exported-" + kind, name, argv[4], bun}, false);
+	CHECK(exported.started());
+	while (exported.running()) pump(0.02);
+	CHECK(exported.status == 0, "the exported plugin");
 
 	testwindow::close(parent);
 	h.stop();

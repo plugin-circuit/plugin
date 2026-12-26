@@ -251,6 +251,10 @@ foreach(format clap vst3 auv2 standalone standalone_fx)
 	set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${BUILDER_UI}/index.html)
 	if (APPLE) # the linker's signature doesn't cover what was added: DAWs may refuse the bundle
 		add_custom_command(TARGET ${target} POST_BUILD COMMAND codesign --force --sign - $<TARGET_FILE_DIR:${target}>/../.. VERBATIM)
+		# configuring again may write a new Info.plist without linking: sign that, too
+		add_custom_target(sign-${target} ALL VERBATIM
+			COMMAND sh -c "codesign --verify --deep --strict \"$1\" 2>/dev/null || codesign --force --sign - \"$1\"" sign $<TARGET_FILE_DIR:${target}>/../..)
+		add_dependencies(sign-${target} ${target})
 	endif()
 endforeach()
 
@@ -468,5 +472,11 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 			${clap_under_test} ${kind} ${BREADBOARD_DIR}/tests/patches ${CMAKE_BINARY_DIR}/build-view-${kind}.png)
 		set_tests_properties(build-view-${kind} PROPERTIES TIMEOUT 90 ENVIRONMENT
 			"BREADBOARD_TEST_BUN=${BUN_EXECUTABLE};BREADBOARD_TEST_DEVTOOLS=${BREADBOARD_DIR}/tests/devtools.ts")
+	endforeach()
+endif()
+
+if (APPLE AND PLUGINCIRCUIT_BUILD_PLUGIN)
+	foreach(suffix clap vst3 component app)
+		add_test(NAME signature-${suffix} COMMAND codesign --verify --deep --strict ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.${suffix})
 	endforeach()
 endif()

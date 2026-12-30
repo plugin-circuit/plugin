@@ -34,3 +34,18 @@ Wasmtime's Rust crates; run it again for another version.
   need Steinberg's agreement.
 - The Faust compiler is LGPL-2.1: its files are apart, unchanged and replaceable, with the text and the address of the source.
 - Everything else is permissive (MIT, ISC, BSL-1.0, BSD, Apache-2.0, Zlib, Unicode). No fonts are included.
+
+## The source offer
+
+What somebody needs to build the same package, all at the commits `Licences/Read me.txt` names:
+
+- this repository at the package's commit, pushed: `CMakeLists.txt`, `cmake/` with its patches, `src/`, `host-ui/`,
+  `resources/`, `third_party/tanh-net/`, `installer/`, `LICENSE`
+- [breadboard](https://github.com/plugin-circuit/breadboard) with `ui/bun.lock` and `ui/vendor/`
+- [wclap-bridge](https://github.com/plugin-circuit/wclap-bridge) (our fork) with its submodules: webview-gui (our fork),
+  wclap-cpp, clap, choc
+- clap-wrapper and what it downloads: the VST 3 SDK, AudioUnitSDK, RtAudio, RtMidi
+- the Faust compiler: the npm package `@grame/faustwasm` and the sources of that version
+- Wasmtime comes as its project's release build; its licence asks for no source
+
+CMake fetches all of it. `installer/build.sh` is the build instruction.

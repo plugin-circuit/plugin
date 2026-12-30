@@ -7,9 +7,9 @@ in upstream code are listed in `UPSTREAM.md`.
 
 [TESTERS.md](TESTERS.md) is the testers' guide, [INSTALLER.md](INSTALLER.md) how the package is made.
 
-- **webview-gui needs a licence** from its author before anybody gets a package (INSTALLER.md).
-- **Publishing sends no invite.** The Build view's upload is the breadboard repo's own (`Upload_mac.mm`): a closed store
-  answers 401. It needs the header, once testers may upload.
+- **webview-gui states no licence** (INSTALLER.md): no package goes out while it is in there.
+- **Publishing sends no invite.** The Build view's upload is the breadboard repo's own, so with a store that wants an
+  invite the dialog says that uploads are closed (`Invite::uploads()`). It needs the header, once testers may upload.
 - **The hardened runtime is untested where it counts.** `installer/check_jit.sh` needs a Mac with System Integrity
   Protection on; the apps' windows, and a signed and notarized package, need a try by hand.
 - **The log has no messages of the bridge** (`BridgeLog.h`): they go to stderr until it has a log API.

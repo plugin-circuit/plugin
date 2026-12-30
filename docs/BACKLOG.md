@@ -73,10 +73,14 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
   as real time), but its AUv2 doesn't know `kAudioUnitProperty_OfflineRender`. So in an AU, or in a VST3 DAW that
   doesn't announce the bounce, a plugin that must first be downloaded, or compiles for more than 5 s, is still missing
   if the bounce starts before it's there. The mode isn't forwarded to the hosted plugin, though the bridge could.
-  The same goes for an AU whose DAW sets the state on another thread while its main thread waits for that one: only the
-  main thread puts a plugin in, so it comes afterwards (the DAW is held up 5 s at most).
+  Some DAWs set a state and render on a thread of their own, against the formats' rules (reported for GarageBand and
+  some VST3 hosts on the JUCE forum, not seen by us). If their main thread doesn't take the state within 0.25 s, that
+  thread applies it itself; only with our window open does the plugin come later, and the errors list says so.
 - **A compile can't be cancelled:** a state that replaces a plugin still compiling waits behind it, as the bridge
-  compiles one module at a time, and removing the track waits for its end.
+  compiles one module at a time, and removing the track that compiles waits for its end (others don't). Bearable for
+  the beta: of 164 packages compiled for the first time the median took 1.45 s, 6 more than 5 s, the worst 10.9 s, on
+  a busy M-series Mac. Likewise a store that accepts the request for a plugin's metadata and stays silent holds up
+  removing that track for up to 15 s; a silent download doesn't.
 - **Saving while a plugin is still loading loses it:** `state save` then writes a session without a plugin (seen with a
   download that wasn't finished). It should write the state that is being loaded.
 - **Data outside the session.** The session holds the plugin's full `clap.state` (plus a parameter snapshot), but not

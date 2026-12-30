@@ -22,7 +22,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <fstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -372,6 +374,12 @@ int main(int argc, char **argv) {
 		gui->destroy(plugin);
 		plugin->destroy(plugin);
 		entry->deinit();
+		if (const char *home = std::getenv("PLUGINCIRCUIT_HOME")) { // what our page logged (app.log) in this run
+			const auto ours = " [" + std::to_string(getpid()) + "] page: ";
+			std::ifstream log(std::string(home) + "/logs/plugin-circuit.log");
+			for (std::string line; std::getline(log, line);)
+				if (line.find(ours) != std::string::npos) std::printf("%s\n", line.c_str());
+		}
 		std::printf("daw events: [%s]\n", dawEvents.c_str());
 		std::printf(ok ? "PASS\n" : "FAIL\n");
 		std::fflush(stdout);

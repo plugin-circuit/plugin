@@ -559,14 +559,14 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN AND APPLE)
 	# a drag in the Macros view reaches the DAW as gesture begin, values, gesture end, in order (PLAN.md phase 2)
 	add_test(NAME ui-gesture COMMAND plugincircuit-editor-resize-test ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.clap refuse "" 9) # the script runs ~5 s in
 	set_tests_properties(ui-gesture PROPERTIES LABELS gui RUN_SERIAL TRUE TIMEOUT 30
-		# the core acknowledges the end in the params store (PLAN 2.4); logged to stderr, before the DAW's events
-		ENVIRONMENT "PLUGINCIRCUIT_UI_JS=const receive = api.receive, acked = (m) => m.kind === 'patch' && m.topic === 'params' && (m.data.ended || []).some((e) => e.target === 'macro' && e.id === 0), x = (api.receive = (m) => (acked(m) && api.command('app.log', { text: 'acked m0' }), receive(m))), y = setTimeout(() => (edit('macro', 0, 0.2, 'begin'), edit('macro', 0, 0.5, 'update'), edit('macro', 0, 0.6, 'end')), 500)"
+		# the core acknowledges the end in the params store (PLAN 2.4); logged, and printed before the DAW's events
+		ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/ui-test-home;PLUGINCIRCUIT_UI_JS=const receive = api.receive, acked = (m) => m.kind === 'patch' && m.topic === 'params' && (m.data.ended || []).some((e) => e.target === 'macro' && e.id === 0), x = (api.receive = (m) => (acked(m) && api.command('app.log', { text: 'acked m0' }), receive(m))), y = setTimeout(() => (edit('macro', 0, 0.2, 'begin'), edit('macro', 0, 0.5, 'update'), edit('macro', 0, 0.6, 'end')), 500)"
 		PASS_REGULAR_EXPRESSION "acked m0.*daw events: \\[B0 D0=0.2 D0=0.5 D0=0.6 E0\\]")
 	# the DAW's notes on the on-screen keyboard (PLAN.md 5.4): the keyboard opens, the DAW plays key 60 at 9.5 s. The
 	# page shows the keyboard only for a plugin with note input: one stands in (no catalog here); the core path is real.
 	add_test(NAME ui-daw-notes COMMAND plugincircuit-editor-resize-test ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.clap wrapper "" 11)
 	set_tests_properties(ui-daw-notes PROPERTIES LABELS gui RUN_SERIAL TRUE TIMEOUT 30
-		ENVIRONMENT "PLUGINCIRCUIT_TEST_DAW_NOTE_AT=9.5;PLUGINCIRCUIT_UI_JS=state.snap.plugin = { id: 'stand.in', name: 'Stand-in', noteInput: true }, showKeyboard(true), setTimeout(() => api.command('app.log', { text: 'daw keys [' + [...document.querySelectorAll('#keys .key.daw')].map((e) => e.dataset.key).join(' ') + ']' }), 2500)"
+		ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/ui-test-home;PLUGINCIRCUIT_TEST_DAW_NOTE_AT=9.5;PLUGINCIRCUIT_UI_JS=state.snap.plugin = { id: 'stand.in', name: 'Stand-in', noteInput: true }, showKeyboard(true), setTimeout(() => api.command('app.log', { text: 'daw keys [' + [...document.querySelectorAll('#keys .key.daw')].map((e) => e.dataset.key).join(' ') + ']' }), 2500)"
 		PASS_REGULAR_EXPRESSION "daw keys \\[60\\]")
 	# what a plugin page can do in our webview (docs/WCLAP_FEATURES.md): the web-features test WCLAP, loaded from its
 	# archive (no catalog), its buttons clicked; file panels are cancelled, alerts accepted (PLUGINCIRCUIT_TEST_ACCEPT)

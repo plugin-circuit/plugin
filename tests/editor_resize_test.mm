@@ -110,6 +110,14 @@ static void clickInPluginPage(NSWindow *window, const std::string &elementId) {
 		std::fprintf(stderr, "[test %.1f] click %s: no plugin page\n", NSProcessInfo.processInfo.systemUptime, elementId.c_str());
 		return;
 	}
+	// the bridge's web view lets a page ask for a file or a link only after input of the system's: a click where nothing is
+	for (const auto type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+		auto *event = [NSEvent mouseEventWithType:type location:NSMakePoint(1, 1) modifierFlags:0
+		                                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+		                                  context:nil eventNumber:0 clickCount:1 pressure:1];
+		if (type == NSEventTypeLeftMouseDown) [web mouseDown:event];
+		else [web mouseUp:event];
+	}
 	const std::string name = elementId; // the block keeps a copy
 	NSString *js = [NSString stringWithFormat:@"(() => { const e = document.getElementById('%@'); if (!e) return false; e.click(); return true })()",
 	                                          [NSString stringWithUTF8String:name.c_str()]];

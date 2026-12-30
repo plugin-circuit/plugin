@@ -8,6 +8,10 @@
 #include <iterator>
 #include <random>
 
+#if !defined(_WIN32)
+#	include <unistd.h>
+#endif
+
 using namespace plugincircuit;
 
 static int failures = 0;
@@ -54,6 +58,38 @@ int main() {
 	cleaned("can't open /Volumes/Work/My Songs/secret.als", "can't open <path>");
 	cleaned("file:///Users/lena/x.js:3", "<path>");
 	cleaned("C:\\Users\\lena\\x y.txt", "<path>");
+	// brackets, quotes and commas belong to a name as well
+	cleaned("can't open /Users/lena/Songs (old)/Secret Band.als", "can't open <path>");
+	cleaned("can't open '/Users/lena/Lena's Songs, new [2]/Secret; Band.als' (gone)", "can't open '<path>' (gone)");
+	cleaned("{\"file\":\"/Users/lena/Songs (old), 'live'/x.als\",\"code\":2}", "{\"file\":\"<path>\",\"code\":2}");
+	cleaned("/x?file=%2FUsers%2Flena%2FSongs%20(old)%2FBand's%2C%20x.als&theme=dark", "/x?file=<path>&theme=dark");
+	cleaned("in /Users/lena/a (b)/c\nnext line", "in <path>\nnext line");
+	// invites with other dashes, stuck to something, in an address
+	cleaned("PC\xe2\x80\x93" "ABCDE\xe2\x80\x93" "12345\xe2\x80\x93" "FGHJK\xe2\x80\x93" "67890\xe2\x80\x93" "MNPQR.", "<invite>.");
+	cleaned("codePC-ABCDE-12345-FGHJK-67890-MNPQRand", "code<invite>and");
+	cleaned("?q=%22PC-ABCDE-12345-FGHJK-67890-MNPQR%22", "?q=%22<invite>%22");
+	cleaned("?q=PC%2DABCDE%2D12345%2DFGHJK%2D67890%2DMNPQR", "?q=<invite>");
+	cleaned("ask lena.b+test@mail.example.com, or a@b", "ask <address>, or a@b");
+	cleaned("no route to Lenas-MacBook-Pro.local (12)", "no route to <computer> (12)");
+	cleaned("Audio Units on macOS, MacBook", "Audio Units on macOS, MacBook");
+	cleaned("sha256 mismatch: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "sha256 mismatch: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b");
+#if !defined(_WIN32)
+	char computer[256] = "";
+	if (gethostname(computer, sizeof(computer) - 1) == 0 && std::string(computer).find("localhost") == std::string::npos && std::string(computer).size() > 3)
+		cleaned(std::string("on ") + computer + " now", "on <computer> now");
+#endif
+#if defined(__APPLE__)
+	{ // plugins in the user's own folders beside the installed ones
+		const std::string before = std::getenv("HOME"), user = (home / "user").string(), installed = (home / "installed").string();
+		setEnv("HOME", user);
+		fs::create_directories(user + "/Library/Audio/Plug-Ins/CLAP/PluginCircuit.clap");
+		fs::create_directories(user + "/Library/Audio/Plug-Ins/VST3/PluginCircuit.vst3");
+		CHECK(support::olderCopies(installed).empty(), "the only ones");
+		fs::create_directories(installed + "/Library/Audio/Plug-Ins/CLAP/PluginCircuit.clap");
+		CHECK(support::olderCopies(installed) == std::vector<std::string>{"~/Library/Audio/Plug-Ins/CLAP/PluginCircuit.clap"});
+		setEnv("HOME", before);
+	}
+#endif
 	cleaned("https://store.example/v1/plugins/com.vendor.x: HTTP 500", "https://store.example/v1/plugins/com.vendor.x: HTTP 500");
 	cleaned(utf8(home) + "/packages/ab", "<data>/packages/ab");
 

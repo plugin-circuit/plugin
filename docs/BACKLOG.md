@@ -62,12 +62,17 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
 
 ## Session state and loading
 
-- **Offline bounce before the plugin has loaded renders silence (synth) or the dry signal (FX).** `state load` starts
-  the download and compile on a thread and returns at once, and nothing stops the host from bouncing meanwhile.
-  Plan: implement CLAP's `render` extension; in offline mode `process()` waits for the load (with a timeout), which is
-  allowed when not realtime.
-- **Load synchronously when the package is cached.** Inside `state load`, so the session opens with the plugin ready,
-  as with any heavy plugin, and audio only runs once it's loaded. Stay asynchronous only when a download is needed.
+- Done: **a bounce right after opening a session contains the plugin.** `state load` waits for a package that is in the
+  cache (5 s at most: from the compile cache it takes about 0.1 s, but a module compiled for the first time can take
+  minutes), and only downloads go on in the background. Once the DAW says it renders offline (`clap.render`), the main
+  thread finishes a running load, a download too (10 minutes at most), before the render starts. Tests:
+  `offline-render`, `offline-render-vst3`, `offline-render-au`.
+- **Still open for bounces:** clap-wrapper v0.12.1 passes the offline mode on for VST3 (`kOffline`; `kPrefetch` counts
+  as real time), but its AUv2 doesn't know `kAudioUnitProperty_OfflineRender`. So in an AU, or in a VST3 DAW that
+  doesn't announce the bounce, a plugin that must first be downloaded, or compiles for more than 5 s, is still missing
+  if the bounce starts before it's there. The mode isn't forwarded to the hosted plugin, though the bridge could.
+- **Saving while a plugin is still loading loses it:** `state save` then writes a session without a plugin (seen with a
+  download that wasn't finished). It should write the state that is being loaded.
 - **Data outside the session.** The session holds the plugin's full `clap.state` (plus a parameter snapshot), but not
   files it writes to its `/presets`, `/cache`, `/var` folders (per package, on this machine): samples loaded into it,
   its own user presets. A plugin that keeps only a path in its state breaks on another machine. Plan: WebCLAP docs

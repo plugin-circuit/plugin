@@ -1,5 +1,7 @@
 #include "core/Catalog.h"
 
+#include "core/PackageCache.h"
+
 #include <choc/text/choc_JSON.h>
 
 #include <fstream>
@@ -127,6 +129,12 @@ fs::path Catalog::ensurePackage(const std::string &sha256, const HttpProgress &p
 	std::error_code ec;
 	auto partial = Paths::packages() / ".downloads" / (sha256 + ".part");
 	fs::create_directories(partial.parent_path(), ec);
+	const PackageCache::Downloading turn(sha256, [&] { return !progress || progress(0, 0); });
+	if (turn.gaveUp()) {
+		error = "cancelled";
+		return {};
+	}
+	if (auto cached = cachedPackage(sha256); !cached.empty()) return cached; // somebody else had it downloaded
 	auto res = httpDownload(Paths::apiBase() + "/v1/bundles/" + sha256, partial, progress, 600);
 	if (!res.ok()) {
 		error = res.error.empty() ? "download HTTP " + std::to_string(res.status) : res.error;

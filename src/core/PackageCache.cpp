@@ -7,6 +7,7 @@
 #include <mutex>
 #include <random>
 #include <sstream>
+#include <thread>
 
 #if defined(_WIN32)
 #	define WIN32_LEAN_AND_MEAN
@@ -102,6 +103,7 @@ bool lockFile(intptr_t h, bool exclusive, bool wait) {
 	const DWORD flags = (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0) | (wait ? 0 : LOCKFILE_FAIL_IMMEDIATELY);
 	return LockFileEx((HANDLE)h, flags, 0, 1, 0, &ov) != 0;
 }
+bool lockIsTaken() { return GetLastError() == ERROR_LOCK_VIOLATION; } // why lockFile() without waiting failed
 void closeLockFile(intptr_t h) { CloseHandle((HANDLE)h); }
 // the locked file is still <package>/.lock (a delete moves the folder away): same volume and file index
 bool stillAt(intptr_t h, const fs::path &path) {
@@ -126,6 +128,7 @@ bool lockFile(intptr_t fd, bool exclusive, bool wait) {
 	while (r != 0 && errno == EINTR);
 	return r == 0;
 }
+bool lockIsTaken() { return errno == EWOULDBLOCK; } // why lockFile() without waiting failed
 void closeLockFile(intptr_t fd) { ::close(int(fd)); }
 bool stillAt(intptr_t fd, const fs::path &path) {
 	struct stat locked {}, current {};
@@ -303,6 +306,21 @@ PackageCache::InUse::InUse(const std::string &sha256) {
 		closeLockFile(fd_);
 		fd_ = kNoLock;
 	}
+}
+
+PackageCache::Downloading::Downloading(const std::string &sha256, const std::function<bool()> &goOn)
+	: fd_(openLockFile(Paths::packages() / ".downloads" / (sha256 + ".lock"))) {
+	while (fd_ != kNoLock && !lockFile(fd_, true, false) && lockIsTaken()) { // a folder that can't lock: everybody goes on
+		if (!goOn()) {
+			gaveUp_ = true;
+			return;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+}
+
+PackageCache::Downloading::~Downloading() {
+	if (fd_ != kNoLock) closeLockFile(fd_);
 }
 
 PackageCache::InUse::~InUse() {

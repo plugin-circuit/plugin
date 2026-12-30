@@ -706,11 +706,14 @@ void PluginCircuitPlugin::onMainThread() {
 
 // ---- state ------------------------------------------------------------------------------------------
 bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
+	std::lock_guard work(mainWork_);
 	std::vector<uint8_t> bytes;
-	if (!current_ && missingState_) {
-		auto kept = *missingState_; // a plugin we couldn't load: keep its state untouched
+	// a plugin that is still loading, or couldn't load: its state stays untouched
+	if (const auto &keep = wantedState_ ? wantedState_ : current_ ? nullptr : missingState_) {
+		auto kept = *keep;
 		kept.patch.draft = patch_.draft;
 		kept.instance = instance_;
+		PackageCache::markSaved(kept.packageSha256);
 		bytes = encodeState(kept);
 	} else {
 		HostState s;
@@ -764,10 +767,15 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 	const bool samePatch = patchLoaded() && state->patch.module && patch_.module && *state->patch.module == *patch_.module;
 	patch_ = state->patch;
 	patchError_.clear();
-	nextJob_.reset(); // it belongs to the state before this one
+	// what loads or couldn't load belongs to the state before this one
+	nextJob_.reset();
+	wantedState_.reset();
+	missingState_.reset();
+	unwanted_ = loading_.load();
 	++patchRevision_;
 	if (state->empty()) {
-		uiUnload();
+		if (current_) uiUnload();
+		else setStatus(Status::Empty);
 		publishMacros(state->macros);
 		for (uint32_t i = 0; i < kNumMacros; ++i) macroValues_[i].store(state->macroValues[i]);
 		if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT);
@@ -787,7 +795,7 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 	job.patch = state->patch.module;
 	job.patchSource = state->patch.source;
 	job.patchName = state->patch.name;
-	job.state = std::move(*state);
+	job.state = wantedState_ = std::make_shared<const HostState>(std::move(*state));
 	const bool here = job.patch || !Catalog::cachedPackage(job.sha256).empty(); // nothing to download
 	const bool offline = offline_.load(std::memory_order_relaxed);
 	if (offline && !finishing_) holdRender_.store(true, std::memory_order_release);
@@ -865,7 +873,7 @@ std::string PluginCircuitPlugin::moduleError() const {
 
 void PluginCircuitPlugin::startLoad(LoadJob job) {
 	if (loading_) {
-		if (job.patch || job.state) nextJob_ = std::move(job); // only the newest matters
+		if (job.patch || job.state || unwanted_) nextJob_ = std::move(job), unwanted_ = true; // only the newest matters
 		else if (hostLog_) hostLog_->log(host_, CLAP_LOG_WARNING, "Plugin Circuit: a load is already running");
 		return;
 	}
@@ -883,7 +891,7 @@ void PluginCircuitPlugin::loadDone(std::unique_ptr<LoadJob> job) {
 
 bool PluginCircuitPlugin::waitForLoad(Clock::time_point until) {
 	if (finishing_) return false;
-	while (loading_) {
+	while (loading_ && (nextJob_ || !unwanted_)) {
 		{
 			std::unique_lock<std::mutex> lock(jobMutex_);
 			if (!jobDone_.wait_until(lock, until, [this] { return finishedJob_ != nullptr; })) return false;
@@ -895,7 +903,7 @@ bool PluginCircuitPlugin::waitForLoad(Clock::time_point until) {
 
 void PluginCircuitPlugin::waitForLoadToRender() {
 	std::lock_guard work(mainWork_);
-	if (!loading_ || finishing_) return;
+	if (!loading_ || finishing_ || (unwanted_ && !nextJob_)) return;
 	if (!renderDeadline_.load()) { // once for each load, however often the DAW comes by here
 		const auto until = Clock::now() + waitLimit("PLUGINCIRCUIT_RENDER_WAIT_MS", kRenderWait);
 		renderDeadline_ = until.time_since_epoch().count();
@@ -927,9 +935,9 @@ bool PluginCircuitPlugin::renderSet(clap_plugin_render_mode mode) {
 
 void PluginCircuitPlugin::runLoad(LoadJob job) {
 	loading_ = true;
+	unwanted_ = false;
 	renderDeadline_ = 0;
 	if (loadThread_.joinable()) loadThread_.join();
-	missingState_.reset();
 	setStatus(job.patch ? Status::Compiling : Status::Fetching, job.patch ? job.patchName : job.pluginId);
 	downloadProgress_ = 0;
 	loadThread_ = std::thread([this, job = std::move(job)]() mutable {
@@ -977,7 +985,7 @@ void PluginCircuitPlugin::runLoad(LoadJob job) {
 			setStatus(Status::Downloading, meta.name);
 			auto dir = Catalog::ensurePackage(meta.sha256, [this](uint64_t got, uint64_t total) {
 				downloadProgress_ = total ? double(got) / double(total) : 0.0; // the plugin store shows it
-				return true;
+				return !unwanted_.load();
 			}, error);
 			if (dir.empty()) {
 				result->error = "download failed: " + error;
@@ -1080,30 +1088,23 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	installedAt_ = {}; // the load may have added a package
 	auto failPatch = [&](const std::string &why) { // what plays goes on playing
 		patchError_ = why;
-		if (job->state) missingState_ = std::move(job->state);
+		if (job->state) return loadFailed(*job, false);
 		setStatus(current_ ? Status::Ready : Status::Error, current_ ? current_->meta.name : why);
 	};
 	if (job->patch && !job->module) return failPatch(job->error);
-	if (!job->module) {
-		if (job->state) missingState_ = std::move(job->state); // keep the session's data
-		setStatus(job->missing ? Status::Missing : Status::Error, job->error);
-		return;
-	}
+	if (!job->module) return loadFailed(*job, job->missing);
 	std::string error;
 	auto inner = InnerPlugin::create(job->module, job->pluginId, makeInnerCallbacks(), error);
+	if (!inner) job->error = error;
 	if (!inner && job->patch) return failPatch(error);
-	if (!inner) {
-		if (job->state) missingState_ = std::move(job->state);
-		setStatus(Status::Error, error);
-		return;
-	}
+	if (!inner) return loadFailed(*job, false);
 	const ParamTable *before = job->patch && !job->state && patchLoaded() ? paramTable() : nullptr;
 	const uint32_t latencyBefore = latencyGet();
 	if (before) keepValues(*before, *inner);
 	if (active_ && !inner->activate(sampleRate_, minFrames_, maxFrames_)) {
-		if (job->patch) return failPatch("The patch couldn't start");
-		setStatus(Status::Error, "activate failed");
-		return;
+		job->error = job->patch ? "The patch couldn't start" : "activate failed";
+		if (job->patch) return failPatch(job->error);
+		return loadFailed(*job, false);
 	}
 	auto slot = std::make_unique<Slot>();
 	slot->meta = job->meta;
@@ -1113,7 +1114,7 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 
 	buildParamTable(*slot); // the plugin's parameters, read once
 	auto *table = slot->params.load(std::memory_order_relaxed);
-	if (job->state) {
+	if (job->state && !job->state->fresh()) {
 		applyHostState(*slot->inner, *job->state, false); // below, once it is swapped in
 		refreshParamValues(*table, *slot->inner); // the state changed them
 	} else {
@@ -1143,6 +1144,21 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	markDirty();
 }
 
+void PluginCircuitPlugin::loadFailed(LoadJob &job, bool missing) {
+	const auto asked = job.state ? job.state : wantedState_;
+	wantedState_.reset();
+	if (asked && !missingState_) { // else a plugin picked, or tried again, in place of one a session holds
+		auto keep = *asked;
+		if (keep.pluginName.empty()) keep.pluginName = job.meta.name, keep.vendor = job.meta.vendor;
+		missingState_ = std::make_shared<const HostState>(std::move(keep));
+		if (current_) { // the session replaced it
+			dropCurrent();
+			if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
+		}
+	}
+	setStatus(missing ? Status::Missing : Status::Error, job.error);
+}
+
 // clap-wrapper's AU ignores a restart, but tells the DAW of a new latency, which AUs may have at any time
 void PluginCircuitPlugin::latencyMayHaveChanged() {
 	if (hostLatency_ && breadboard::platform::isAudioUnit()) hostLatency_->changed(host_);
@@ -1153,6 +1169,8 @@ void PluginCircuitPlugin::swapIn(std::unique_ptr<Slot> slot) {
 	if (!(slot->patch && patchLoaded())) uiAllNotesOff(); // the old plugin is going: don't leave the new one with notes nobody releases
 	if (editor_) editor_->innerWillChange();
 	Slot *old = current_;
+	wantedState_.reset();
+	missingState_.reset();
 	lockInner();
 	current_ = slot.get();
 	if (!processing_ && audioStarted_ == old && old && old->started) { // nobody will stop it on the audio thread
@@ -1215,7 +1233,7 @@ void PluginCircuitPlugin::housekeeping() {
 		if (loadThread_.joinable()) loadThread_.join();
 		if (overdue_) --overdueLoads;
 		overdue_ = false;
-		if (!nextJob_) { // else nobody wants this one any more
+		if (!unwanted_) {
 			finishing_ = true;
 			finishLoad(std::move(job));
 			finishing_ = false;
@@ -1227,6 +1245,7 @@ void PluginCircuitPlugin::housekeeping() {
 			runLoad(std::move(next));
 		} else {
 			loading_ = false;
+			if (unwanted_.exchange(false)) setStatus(current_ ? Status::Ready : Status::Empty, current_ ? current_->meta.name : "");
 		}
 	}
 	// free retired slots once the audio thread has let go of them
@@ -1277,13 +1296,26 @@ void PluginCircuitPlugin::uiLoad(const std::string &pluginId, const std::string 
 	LoadJob job;
 	job.pluginId = pluginId;
 	job.sha256 = sha256;
+	if (!current_ && !loading_) {
+		HostState ask;
+		if (missingState_ && missingState_->pluginId == pluginId) { // tried again, maybe in another version: with its state
+			ask = *missingState_;
+			if (!sha256.empty() && sha256 != ask.packageSha256) ask.packageSha256 = sha256, ask.moduleSha256.clear();
+			job.sha256 = ask.packageSha256;
+			job.state = std::make_shared<const HostState>(std::move(ask));
+		} else if (!missingState_) { // nothing else to save until it is there
+			ask.pluginId = pluginId;
+			ask.packageSha256 = sha256;
+			ask.instance = instance_;
+			wantedState_ = std::make_shared<const HostState>(std::move(ask));
+		}
+	}
 	startLoad(std::move(job));
 }
 
-void PluginCircuitPlugin::uiUnload() {
+void PluginCircuitPlugin::dropCurrent() {
 	tailSamples_.store(0, std::memory_order_relaxed); // no plugin, no tail
 	tailNotify_.store(true, std::memory_order_relaxed);
-	if (!current_ && !missingState_) return;
 	uiAllNotesOff();
 	if (editor_) editor_->innerWillChange();
 	lockInner();
@@ -1296,10 +1328,19 @@ void PluginCircuitPlugin::uiUnload() {
 	}
 	unlockInner();
 	if (owned_) retiredSlots_.push_back(std::move(owned_));
-	missingState_.reset();
 	publishMacros(MacroMap{});
 	for (auto &v : macroValues_) v.store(0);
 	if (editor_) editor_->innerDidChange();
+}
+
+void PluginCircuitPlugin::uiUnload() {
+	if (!current_ && !missingState_) {
+		tailSamples_.store(0, std::memory_order_relaxed);
+		tailNotify_.store(true, std::memory_order_relaxed);
+		return;
+	}
+	dropCurrent();
+	missingState_.reset();
 	setStatus(Status::Empty);
 	if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 	markDirty();

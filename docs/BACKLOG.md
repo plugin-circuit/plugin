@@ -71,14 +71,17 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
   as real time), but its AUv2 doesn't know `kAudioUnitProperty_OfflineRender`. So in an AU, or in a VST3 DAW that
   doesn't announce the bounce, a plugin that must first be downloaded, or compiles for more than 5 s, is still missing
   if the bounce starts before it's there. The mode isn't forwarded to the hosted plugin, though the bridge could.
-- **Saving while a plugin is still loading loses it:** `state save` then writes a session without a plugin (seen with a
-  download that wasn't finished). It should write the state that is being loaded.
+- Done: **a session saved while its plugin loads keeps it.** `state save` writes the state that was asked for, unchanged,
+  from the moment the DAW hands it over until the plugin has it, and after a load that failed. A newer state (another
+  plugin, none, or the one that still plays) drops the load that runs. Until a plugin picked in the store is there, the
+  session keeps what it replaces, or, with nothing there, its name. Test: `session-save`.
 - **Data outside the session.** The session holds the plugin's full `clap.state` (plus a parameter snapshot), but not
   files it writes to its `/presets`, `/cache`, `/var` folders (per package, on this machine): samples loaded into it,
   its own user presets. A plugin that keeps only a path in its state breaks on another machine. Plan: WebCLAP docs
   require everything a session needs to be in `clap.state`; the upload checker flags plugins that write to `/var`;
   later CLAP's resource-directory extension (not in the bridge yet).
-- Already handled: a plugin that fails to load keeps its saved state untouched (re-saved as is) and shows "unavailable".
+- Already handled: a plugin that fails to load keeps its saved state untouched (re-saved as is) and shows "unavailable",
+  also when another plugin played on that track before. Retry loads it with that state.
 
 ## Plugin entries and I/O
 

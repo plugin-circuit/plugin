@@ -37,6 +37,11 @@ double num(const choc::value::ValueView &v, const char *key, double fallback = 0
 
 } // namespace
 
+bool HostState::fresh() const {
+	return innerState.empty() && innerParams.empty() && macros.autoMapped &&
+	       std::all_of(macros.macros.begin(), macros.macros.end(), [](const Macro &m) { return m.targets.empty() && m.name.empty(); });
+}
+
 std::vector<uint8_t> encodeState(const HostState &s) {
 	auto macros = choc::value::createEmptyArray();
 	for (uint32_t i = 0; i < kNumMacros; ++i) {

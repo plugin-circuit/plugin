@@ -55,7 +55,7 @@ inline void setEnv(const char *name, const char *value) { // "" removes it
 using TestClock = std::chrono::steady_clock;
 inline double secondsSince(TestClock::time_point t) { return std::chrono::duration<double>(TestClock::now() - t).count(); }
 
-// Serves /v1/plugins/<id> at once and /v1/bundles/<sha256> after `delay`
+// Serves /v1/plugins/<id> and /v1/bundles/<sha256>, each after its delay
 class SlowStore {
 public:
 #if defined(_WIN32)
@@ -67,7 +67,7 @@ public:
 	static void close(Socket s) { ::close(s); }
 	static constexpr Socket kNone = -1;
 #endif
-	std::atomic<double> delay{0};
+	std::atomic<double> delay{0}, catalogDelay{0}; // of a bundle, of a plugin's metadata
 	std::atomic<int> requests{0};
 	std::map<std::string, std::string> routes; // filled before the first request
 
@@ -114,8 +114,8 @@ private:
 		}
 		const auto from = request.find(' ') + 1;
 		const auto route = routes.find(request.substr(from, request.find(' ', from) - from));
-		if (route != routes.end() && route->first.find("/v1/bundles/") == 0)
-			std::this_thread::sleep_for(std::chrono::duration<double>(delay.load()));
+		if (route != routes.end())
+			std::this_thread::sleep_for(std::chrono::duration<double>(route->first.find("/v1/bundles/") == 0 ? delay.load() : catalogDelay.load()));
 		const std::string body = route != routes.end() ? route->second : "{}";
 		const std::string reply = std::string("HTTP/1.1 ") + (route != routes.end() ? "200 OK" : "404 Not Found") +
 		                          "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;

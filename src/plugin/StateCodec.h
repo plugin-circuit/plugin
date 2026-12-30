@@ -38,6 +38,8 @@ struct HostState {
 	choc::value::Value instance; // instance-scope settings, sanitized (decode fills in defaults)
 	PatchState patch;
 	bool empty() const { return pluginId.empty(); }
+	// Only names a plugin: a session saved while a plugin just chosen was still loading. It starts at its defaults.
+	bool fresh() const;
 };
 
 std::vector<uint8_t> encodeState(const HostState &state);

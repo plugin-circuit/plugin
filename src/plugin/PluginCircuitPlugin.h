@@ -123,7 +123,7 @@ private:
 
 	struct LoadJob {
 		std::string pluginId, sha256;
-		std::optional<HostState> state; // apply after load
+		std::shared_ptr<const HostState> state; // apply after load
 		std::shared_ptr<const std::vector<uint8_t>> patch; // the module of a patch: nothing to fetch
 		std::string patchSource, patchName;
 		// results
@@ -181,6 +181,8 @@ private:
 	void latencyMayHaveChanged();
 	void finishLoad(std::unique_ptr<LoadJob> job);
 	void swapIn(std::unique_ptr<Slot> slot);
+	void dropCurrent(); // main thread: no plugin plays from here on
+	void loadFailed(LoadJob &job, bool missing); // keeps the session's state
 	void loadPatch(std::string source, std::string name, std::vector<uint8_t> module);
 	std::vector<size_t> patchControls() const; // the loaded patch's parameters a user can turn, as table indices
 	choc::value::Value pollBuild(const choc::value::ValueView &args);
@@ -241,7 +243,9 @@ private:
 	Slot *audioStarted_ = nullptr; // audio thread only (under lock)
 	std::unique_ptr<Slot> owned_;  // owns current_
 	std::vector<std::unique_ptr<Slot>> retiredSlots_;
-	std::optional<HostState> missingState_; // state of a plugin that couldn't load: saved back unchanged
+	// What a session keeps of a plugin that isn't there: saved back unchanged. Main thread, under mainWork_.
+	std::shared_ptr<const HostState> wantedState_;  // asked for and still loading
+	std::shared_ptr<const HostState> missingState_; // it couldn't load
 
 	// the Build view, main thread
 	PatchState patch_;            // source, name and module: what was compiled last and loaded
@@ -406,6 +410,7 @@ private:
 	std::condition_variable jobDone_;
 	std::unique_ptr<LoadJob> finishedJob_;
 	std::optional<LoadJob> nextJob_;    // main thread: asked for while another load ran, the newest
+	std::atomic<bool> unwanted_{false}; // the load that runs belongs to a state that was replaced: dropped when it ends
 	std::atomic<bool> loading_{false};  // until the plugin is swapped in, or failed
 	std::atomic<bool> finishing_{false};    // inside finishLoad(), whose calls to the DAW may come back to us
 	std::atomic<bool> restartAsked_{false}; // by the plugin meanwhile

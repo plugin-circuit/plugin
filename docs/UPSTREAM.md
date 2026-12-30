@@ -12,7 +12,9 @@ The window for a WCLAP's web page is the bridge's own code on its branch `own-we
 WebKitGTK; tests in `tests/webview`). It replaces the webview-gui submodule, which states no licence. webview-gui's source
 wasn't opened for it. A comparison by somebody else afterwards found nothing of webview-gui's author in it, but two places
 in the Linux part close to our own commit `1366ebc` in the webview-gui fork; they were written again from the XEmbed
-specification and Xlib's and GTK's documentation, without looking at the fork. The webview-gui commits below are history. Pages moved from `webview-gui://<id>/` to
+specification and Xlib's and GTK's documentation, without looking at the fork.
+Its author (an AI agent) had read CHOC's `choc_WebView.h`, though, and our own `src/gui/Editor_linux.cpp` contains nearly the
+same XEmbed block as the bridge's Linux part. The webview-gui commits below are history. Pages moved from `webview-gui://<id>/` to
 `wclap://<id>/` (Windows: `https://<id>.localhost/`), so what they had stored in the browser is not found again.
 
 ## Patches without a fork

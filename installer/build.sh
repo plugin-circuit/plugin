@@ -8,13 +8,14 @@
 #     --identity <name>           "Developer ID Application: ..." for the code; default "-": ad-hoc, for tests only
 #     --installer-identity <name> "Developer ID Installer: ..." for the .pkg; default: not signed
 #     --notary-profile <name>     notarytool's keychain profile: notarizes and staples the .pkg (needs both identities)
+#     --own-tests-with-unlicensed-webview-gui  package a build that contains webview-gui; nobody else may get it
 #     -D...                       passed on to CMake
 #
 # Nothing here looks for certificates by itself: without the options no identity of this Mac is used.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-store= identity=- installer_identity= notary= build="$repo/build-release" out= jobs="$(sysctl -n hw.ncpu)" cmake_args=()
+store= identity=- installer_identity= notary= build="$repo/build-release" out= jobs="$(sysctl -n hw.ncpu)" cmake_args=() own_tests=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--store) store="$2"; shift ;;
@@ -24,6 +25,7 @@ while [ $# -gt 0 ]; do
 	--identity) identity="$2"; shift ;;
 	--installer-identity) installer_identity="$2"; shift ;;
 	--notary-profile) notary="$2"; shift ;;
+	--own-tests-with-unlicensed-webview-gui) own_tests=("$1") ;;
 	-D*) cmake_args+=("$1") ;;
 	*) echo "unknown option $1" >&2; exit 2 ;;
 	esac
@@ -34,6 +36,7 @@ if [ -n "$notary" ] && { [ "$identity" = - ] || [ -z "$installer_identity" ]; };
 if [ "$identity" != - ] && [ -n "$(git -C "$repo" status --porcelain)" ]; then
 	fail "uncommitted changes: the package names its commit as the source code"
 fi
+if [ ${#own_tests[@]} -gt 0 ] && [ "$identity$installer_identity" != - ]; then fail "${own_tests[0]} is for unsigned packages"; fi
 out="${out:-$build/installer}"
 
 # --- build ---
@@ -67,7 +70,7 @@ ditto "$build/plugins/PluginCircuit.app" "$stage/apps/Plugin Circuit.app"
 ditto "$build/plugins/PluginCircuit FX.app" "$stage/apps/Plugin Circuit FX.app"
 support="$stage/support"
 mkdir -p "$support"
-python3 "$repo/installer/licences.py" "$build" "$support/Licences"
+python3 "$repo/installer/licences.py" "$build" "$support/Licences" ${own_tests[@]+"${own_tests[@]}"}
 cp "$repo/installer/uninstall.sh" "$support/Uninstall Plugin Circuit.command"
 chmod -R u=rwX,go=rX "$stage"
 chmod 755 "$support/Uninstall Plugin Circuit.command"

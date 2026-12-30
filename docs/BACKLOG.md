@@ -23,6 +23,10 @@ in upstream code are listed in `UPSTREAM.md`.
   WCLAP's `clap.gui` (`get_size` / `can_resize` / `adjust_size`); else the catalog's package metadata (preferred size,
   resizable), recorded by the upload checker, which already loads the GUI, and editable by the developer. A content
   measurement heuristic was tried and removed (unreliable for pages that build late or animate).
+- **VoiceOver presses aren't seen as input.** The bridge lets a page open links and dialogs only after a mouse or key event
+  in its view (`PageRequests`). VoiceOver's press (VO-Space) goes to WebKit's page process and brings the view no event,
+  and WebKit's public headers have no way to recognise one. A refused save is explained by a message, a refused link isn't. Ways out:
+  Tab and Enter, or VO-Shift-Space (a real mouse click). Not tried with VoiceOver running.
 - **Catalog-wide GUI check.** Open every catalog plugin's GUI in the test harness (`tests/editor_resize_test.mm`):
   created, fills its area, a message round trip with the DSP, screenshots at a few sizes. Run on upload. The earlier
   catalog check only tested audio, which is how the GUI bugs in `UPSTREAM.md` went unnoticed.

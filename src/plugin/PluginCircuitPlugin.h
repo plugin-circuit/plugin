@@ -11,9 +11,11 @@
 //           --the thread ends--> done --housekeeping()--> finishLoad(): create, activate, apply the state, swapIn() --> none
 //    The newest state or patch wins: it calls dropLoad() first, whatever it needs itself (a load, the plugin that is
 //    there, none). A dropped load's result is never used; droppedLoads_ keeps it until its thread has ended.
-//  - Only the main thread applies states, swaps, frees plugins and touches the editor. clap-wrapper's AU passes on
-//    calls from other threads: a state is handed over (handedState_) and waited for; saving and (de)activating hold
-//    `mainWork_` (DawCall), which keeps the main thread's own work away.
+//  - The main thread applies states, swaps, frees plugins and alone touches the editor. But some DAWs set up and render
+//    on a thread of their own, against CLAP's rules (reported for GarageBand and VST3 hosts; clap-wrapper passes it on).
+//    So `mainWork_` guards `current_` and all this against such calls (DawCall), and a state from another thread is
+//    handed to the main one (handedState_). If that doesn't come within kMainWait, as it waits for that thread itself,
+//    the calling thread does the work, unless an editor is open (mayWork()).
 //  - A bounce must not start without the plugin. A session's state waits for its load when nothing has to be downloaded
 //    (openWait: a module that isn't in the compile cache can take minutes). In offline mode (clap.render) every
 //    main-thread call that can meet a running load finishes it (renderWait), as the main thread may be blocked while
@@ -154,12 +156,14 @@ private:
 		Awaited done;
 		std::thread thread;
 		bool reportedLate = false;        // main thread
+		bool here = false;                // main thread: nothing has to be downloaded
 	};
 	struct HandedState {
 		HostState state;
 		Awaited applied;
 	};
-	// Around the DAW's calls that an AU may get on any thread. The main thread doesn't wait for one: it comes again.
+	// Around the DAW's calls that may come on any thread. The main thread's own work (housekeeping) doesn't wait for one:
+	// it comes again.
 	struct DawCall {
 		explicit DawCall(PluginCircuitPlugin &p) : plugin(p) { plugin.mainWork_.lock(); }
 		~DawCall() {
@@ -201,12 +205,14 @@ private:
 	bool stateSave(const clap_ostream *stream);
 	bool stateLoad(const clap_istream *stream);
 	uint32_t latencyGet() const;
+	mutable std::atomic<uint32_t> latency_{0}; // the last answer
 	bool renderSet(clap_plugin_render_mode mode);
 	void onTimer(clap_id timerId);
 	void stopEditorTimer();
 
 	// internals
 	void applyState(HostState newest);  // main thread
+	bool mayWork() const { return isMainThread() || !editor_; } // under mainWork_
 	void takeHandedState();             // main thread: applies what another one left
 	void dropHandedState();
 	void startLoad(LoadJob job);        // main thread: instead of a running one; a plugin picked by hand doesn't replace it
@@ -446,7 +452,7 @@ private:
 	std::shared_ptr<HandedState> handedState_;        // under handedMutex_: the newest state, from another thread
 	std::atomic<bool> finishing_{false};  // inside finishLoad(), whose calls to the DAW may come back to us
 	HeldCall restart_;                    // clap_host.request_restart, held back meanwhile
-	std::recursive_mutex mainWork_;       // the main thread's work, or a DawCall
+	mutable std::recursive_mutex mainWork_; // the main thread's work, or a DawCall
 	std::atomic<bool> offline_{false};    // clap.render: the DAW isn't playing in real time
 	std::atomic<bool> holdRender_{false}; // offline: process() waits, as the main thread is finishing a load
 	std::atomic<int> status_{(int)Status::Empty};

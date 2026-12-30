@@ -8,6 +8,12 @@
 //    happen on the audio thread (`audioStarted_`), except when the outer plugin isn't processing.
 //  - Loading (fetch metadata, download, verify, extract, compile wasm) runs on a worker thread;
 //    creating/activating the inner plugin happens back on the main thread.
+//  - A bounce must not start without the plugin. A session's state waits for its load when nothing has to be downloaded
+//    (kOpenWait at most: a module that isn't in the compile cache can take minutes). In offline mode (clap.render) every
+//    main-thread call that can meet a running load finishes it (kRenderWait), as the main thread may be blocked while
+//    the DAW renders; process() waits meanwhile, until the plugin is swapped in. Never in realtime mode.
+//  - AUs may be given their state on another thread than the main one: `mainWork_` keeps the main thread's own work
+//    away meanwhile.
 #include "api/SettingsSchema.h"
 #include "core/BridgeLog.h"
 #include "core/Catalog.h"
@@ -28,6 +34,7 @@
 #include <array>
 #include <bitset>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <atomic>
 #include <memory>
@@ -159,11 +166,19 @@ private:
 	bool stateSave(const clap_ostream *stream);
 	bool stateLoad(const clap_istream *stream);
 	uint32_t latencyGet() const;
+	bool renderSet(clap_plugin_render_mode mode);
 	void onTimer(clap_id timerId);
 	void stopEditorTimer();
 
 	// internals
-	void startLoad(LoadJob job);
+	void startLoad(LoadJob job); // while another load runs: afterwards, if it's a session's or a patch (the newest)
+	void runLoad(LoadJob job);
+	void loadDone(std::unique_ptr<LoadJob> job); // the loader thread's last step
+	using Clock = std::chrono::steady_clock;
+	bool waitForLoad(Clock::time_point until); // main thread: finishes what loads; false if it still does
+	void waitForLoadToRender();                // main thread, offline mode
+	void waitInProcess();                      // the thread that renders, offline mode
+	void latencyMayHaveChanged();
 	void finishLoad(std::unique_ptr<LoadJob> job);
 	void swapIn(std::unique_ptr<Slot> slot);
 	void loadPatch(std::string source, std::string name, std::vector<uint8_t> module);
@@ -171,7 +186,7 @@ private:
 	choc::value::Value pollBuild(const choc::value::ValueView &args);
 	choc::value::Value describeInterface() const;
 	void publishMacros(MacroMap map);
-	void applyHostState(InnerPlugin &inner, const HostState &state);
+	void applyHostState(InnerPlugin &inner, const HostState &state, bool tellDaw = true);
 	InnerHostCallbacks makeInnerCallbacks();
 	// drainUi: macro/param/gesture UI events; drainNotes: UI notes (only real process blocks, never params flush)
 	void translateEvents(const clap_input_events *in, Slot *slot, const MacroMap *map, bool drainUi, bool drainNotes);
@@ -232,7 +247,6 @@ private:
 	PatchState patch_;            // source, name and module: what was compiled last and loaded
 	std::string patchError_;
 	uint64_t patchRevision_ = 1;  // the DAW loaded a state: the page shows its code
-	std::optional<LoadJob> nextPatch_; // compiled while another load ran: the newest
 	breadboard::PageWindow *buildWindow_ = nullptr;
 	breadboard::Workbench workbench_; // publishing and agents
 
@@ -389,8 +403,17 @@ private:
 	// loading
 	std::thread loadThread_;
 	std::mutex jobMutex_;
+	std::condition_variable jobDone_;
 	std::unique_ptr<LoadJob> finishedJob_;
-	std::atomic<bool> loading_{false};
+	std::optional<LoadJob> nextJob_;    // main thread: asked for while another load ran, the newest
+	std::atomic<bool> loading_{false};  // until the plugin is swapped in, or failed
+	std::atomic<bool> finishing_{false};    // inside finishLoad(), whose calls to the DAW may come back to us
+	std::atomic<bool> restartAsked_{false}; // by the plugin meanwhile
+	bool overdue_ = false;              // main thread: this load took longer than kOpenWait
+	std::recursive_mutex mainWork_;     // held while a state or the offline mode waits for a load
+	std::atomic<bool> offline_{false};  // clap.render: the DAW isn't playing in real time
+	std::atomic<int64_t> renderDeadline_{0}; // Clock ticks: until when this load holds up an offline render, 0 not asked
+	std::atomic<bool> holdRender_{false}; // offline: process() waits, as the main thread is finishing a load
 	std::atomic<int> status_{(int)Status::Empty};
 	std::atomic<double> downloadProgress_{0};
 	std::mutex statusMutex_;

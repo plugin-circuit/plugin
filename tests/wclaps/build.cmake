@@ -49,6 +49,7 @@ endfunction()
 
 build_wclap(test-gain         TEST_GAIN         ui/gain)
 build_wclap(test-lookahead    TEST_LOOKAHEAD    "")
+build_wclap(test-latency      TEST_LATENCY      "")
 build_wclap(test-sine         TEST_SINE         "")
 build_wclap(test-broken-state TEST_BROKEN_STATE "")
 build_wclap(test-param-events TEST_PARAM_EVENTS ui/gain)

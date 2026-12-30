@@ -1,6 +1,7 @@
 // Test WCLAPs for the Plugin Circuit upload checker. One source, built once per variant:
 //   -DTEST_GAIN          stereo effect, Gain (dB), latency 0, webview GUI (/ui/index.html served from the bundle)
 //   -DTEST_LOOKAHEAD     stereo effect delaying audio by 128 samples but reporting latency 0 (deliberately wrong)
+//   -DTEST_LATENCY       the same, reporting its 128 samples
 //   -DTEST_SINE          instrument, sample-accurate polyphonic sines with a 5 ms attack
 //   -DTEST_BROKEN_STATE  stereo effect whose state load always fails
 //   -DTEST_PARAM_EVENTS  instrument that changes its own parameter like a GUI does (for host tests): note-on key 60
@@ -30,6 +31,15 @@
 #	define IS_INSTRUMENT 0
 #	define HAS_GUI 0
 #	define DELAY_SAMPLES 128
+#	define STATE_LOAD_FAILS 0
+#elif defined(TEST_LATENCY)
+#	define PLUGIN_ID "studio.plugincircuit.test.latency"
+#	define PLUGIN_NAME "Test Latency"
+#	define PLUGIN_DESC "Host test: delays audio by 128 samples and reports them."
+#	define IS_INSTRUMENT 0
+#	define HAS_GUI 0
+#	define DELAY_SAMPLES 128
+#	define REPORTED_LATENCY 128
 #	define STATE_LOAD_FAILS 0
 #elif defined(TEST_SINE)
 #	define PLUGIN_ID "studio.plugincircuit.test.sine"
@@ -66,7 +76,11 @@
 #	define GUI_W 560
 #	define GUI_H 460
 #else
-#	error "define one of TEST_GAIN, TEST_LOOKAHEAD, TEST_SINE, TEST_BROKEN_STATE, TEST_PARAM_EVENTS, TEST_WEB_FEATURES"
+#	error "define one of TEST_GAIN, TEST_LOOKAHEAD, TEST_LATENCY, TEST_SINE, TEST_BROKEN_STATE, TEST_PARAM_EVENTS, TEST_WEB_FEATURES"
+#endif
+
+#ifndef REPORTED_LATENCY
+#	define REPORTED_LATENCY 0
 #endif
 
 #ifndef GUI_W
@@ -452,7 +466,7 @@ static const clap_plugin_note_ports_t notePortsExt = {note_ports_count, note_por
 #endif
 
 // Always 0, also for TEST_LOOKAHEAD (which is the point of that test)
-static uint32_t latency_get(const clap_plugin_t *p) { (void)p; return 0; }
+static uint32_t latency_get(const clap_plugin_t *p) { (void)p; return REPORTED_LATENCY; }
 static const clap_plugin_latency_t latencyExt = {latency_get};
 
 // ---- webview GUI ------------------------------------------------------------------------------------------

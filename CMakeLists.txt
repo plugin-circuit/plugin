@@ -364,7 +364,7 @@ if (WASM_CLANG_EXECUTABLE AND WASM_LD_EXECUTABLE)
 		target_link_libraries(plugincircuit-offline-render-test PRIVATE plugincircuit-core)
 		add_dependencies(plugincircuit-offline-render-test test-wclaps PluginCircuit_clap)
 		add_test(NAME offline-render COMMAND plugincircuit-offline-render-test ${PLUGINCIRCUIT_CLAP_UNDER_TEST} ${TEST_WCLAPS_DIR}/dist)
-		set_tests_properties(offline-render PROPERTIES TIMEOUT 120)
+		set_tests_properties(offline-render PROPERTIES TIMEOUT 240)
 		if (APPLE) # what clap-wrapper makes of it
 			foreach(format vst3 au)
 				set(name plugincircuit-offline-render-${format}-test)

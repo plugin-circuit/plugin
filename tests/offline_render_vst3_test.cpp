@@ -44,6 +44,12 @@ IPluginFactory *open(const char *bundle) {
 	return entry && factory && entry(CFBundleCreate(nullptr, url)) ? factory() : nullptr;
 }
 
+struct Context final : FUnknown {
+	tresult PLUGIN_API queryInterface(const TUID, void **) override { return kNoInterface; }
+	uint32 PLUGIN_API addRef() override { return 1; }
+	uint32 PLUGIN_API release() override { return 1; }
+};
+
 // what the first block of a bounce holds: {its first sample, its peak}, and the latency the DAW is told
 struct Bounce {
 	float first = 0, peak = 0;
@@ -62,11 +68,7 @@ Bounce bounce(IPluginFactory *factory, const char *name, const std::vector<uint8
 	}
 	CHECK(component, "no %s", name);
 	if (!component) return b;
-	struct Context final : FUnknown {
-		tresult PLUGIN_API queryInterface(const TUID, void **) override { return kNoInterface; }
-		uint32 PLUGIN_API addRef() override { return 1; }
-		uint32 PLUGIN_API release() override { return 1; }
-	} context;
+	Context context;
 	CHECK(component->initialize(&context) == kResultOk);
 	Vst::IAudioProcessor *processor = nullptr;
 	component->queryInterface(Vst::IAudioProcessor::iid, reinterpret_cast<void **>(&processor));
@@ -135,6 +137,27 @@ int main(int argc, char **argv) {
 		sessions.slow(sessions.latency, kSlow);
 		b = bounce(factory, "Plugin Circuit FX", sessions.state(sessions.latency, 0), Vst::kOffline, loading);
 		CHECK(b.latency == 128, "latency: %u", b.latency);
+		{ // a track the DAW never activates (clap-wrapper has no idle time for it) loads too slowly: the others still wait
+			Vst::IComponent *idle = nullptr;
+			for (int32 i = 0; i < factory->countClasses(); ++i) {
+				PClassInfo info{};
+				factory->getClassInfo(i, &info);
+				if (!std::strcmp(info.name, "Plugin Circuit FX") && !std::strcmp(info.category, kVstAudioEffectClass))
+					factory->createInstance(info.cid, Vst::IComponent::iid, reinterpret_cast<void **>(&idle));
+			}
+			static Context context;
+			CHECK(idle && idle->initialize(&context) == kResultOk);
+			auto state = sessions.state(sessions.latency, 0);
+			MemoryStream stream(state.data(), TSize(state.size()));
+			setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "0");
+			CHECK(idle->setState(&stream) == kResultOk);
+			setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
+			CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2, false);
+			b = bounce(factory, "Plugin Circuit FX", effect, Vst::kRealtime, loading);
+			CHECK(near(b.first, kGained), "effect, cached, after an idle track's slow load: %f", b.first);
+			idle->terminate();
+			idle->release();
+		}
 		// neither offline nor cached: the dry signal, at once
 		sessions.slow(sessions.gain, kSlow);
 		const auto t = TestClock::now();

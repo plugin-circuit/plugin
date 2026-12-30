@@ -108,7 +108,7 @@ Value PluginCircuitPlugin::pollBuild(const ValueView &args) {
 	auto out = choc::value::createObject({});
 	out.addMember("generation", int64_t(generation));
 	out.addMember("revision", int64_t(patchRevision_));
-	out.addMember("loading", loading_.load());
+	out.addMember("loading", load_ != nullptr);
 	out.addMember("error", !patchError_.empty() || !patchLoaded() ? patchError_ : moduleError());
 	out.addMember("name", patchLoaded() ? patch_.name : std::string());
 	out.addMember("song", choc::value::createObject({}, "playing", songPlays_.load(std::memory_order_relaxed), "tempo", songTempo_.load(std::memory_order_relaxed)));

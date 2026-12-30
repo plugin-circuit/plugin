@@ -17,17 +17,9 @@ namespace plugincircuit {
 
 // Measured on an M-series Mac: about 0.1 s or less from the compile cache; compiling took up to 2.7 s (Surge XT), but one
 // build of Odin 2 hadn't finished after 6 minutes.
-static constexpr std::chrono::milliseconds kOpenWait{5000};
-static constexpr std::chrono::milliseconds kRenderWait{10 * 60 * 1000}; // the download's own limit
-
-static std::chrono::milliseconds waitLimit(const char *variable, std::chrono::milliseconds usual) { // tests set them
-	const char *ms = std::getenv(variable);
-	return ms ? std::chrono::milliseconds(std::atoi(ms)) : usual;
-}
-
-// Loads that took longer than kOpenWait and still run. The others queue behind them (modules compile one at a time), so
-// opening a session with many slow plugins waits once, not once for each.
-static std::atomic<int> overdueLoads{0};
+static LoadWait openWait{"PLUGINCIRCUIT_OPEN_WAIT_MS", std::chrono::seconds(5)};
+// Our choice, for a bounce that hangs. A download may take longer: its 600 s are for a stalled one, on macOS an hour in all.
+static LoadWait renderWait{"PLUGINCIRCUIT_RENDER_WAIT_MS", std::chrono::minutes(10)};
 
 // ---- descriptors ------------------------------------------------------------------------------
 static const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
@@ -65,11 +57,7 @@ struct PluginGlue {
 	};
 	static constexpr clap_plugin_state state = {
 		.save = [](const clap_plugin *p, const clap_ostream *s) { return self(p)->stateSave(s); },
-		.load = [](const clap_plugin *p, const clap_istream *s) {
-			const bool ok = self(p)->stateLoad(s);
-			self(p)->host_->request_callback(self(p)->host_); // onMainThread() may have been turned away meanwhile
-			return ok;
-		},
+		.load = [](const clap_plugin *p, const clap_istream *s) { return self(p)->stateLoad(s); },
 	};
 	static constexpr clap_plugin_tail tail = { // the WCLAP's ([main-thread, audio-thread]: an atomic)
 		.get = [](const clap_plugin *p) { return self(p)->tailSamples_.load(std::memory_order_relaxed); },
@@ -192,8 +180,9 @@ bool PluginCircuitPlugin::init() {
 
 void PluginCircuitPlugin::destroy() {
 	editor_.reset();
-	if (loadThread_.joinable()) loadThread_.join();
-	if (overdue_) --overdueLoads;
+	dropHandedState();
+	dropLoad();
+	for (auto &load : droppedLoads_) load->thread.join();
 	if (hostTimer_ && housekeepingTimer_ != CLAP_INVALID_ID) hostTimer_->unregister_timer(host_, housekeepingTimer_);
 	// inner plugins must go before the module they come from (Slot owns both via InnerPlugin)
 	lockInner();
@@ -206,10 +195,12 @@ void PluginCircuitPlugin::destroy() {
 }
 
 bool PluginCircuitPlugin::activate(double sampleRate, uint32_t minFrames, uint32_t maxFrames) {
+	DawCall call(*this);
 	sampleRate_ = sampleRate;
 	minFrames_ = minFrames;
 	maxFrames_ = maxFrames;
 	for (auto &channel : fade_) channel.assign(maxFrames, 0.0f);
+	if (isMainThread()) takeHandedState();
 	if (offline_.load(std::memory_order_relaxed)) waitForLoadToRender();
 	if (current_ && !current_->inner->activate(sampleRate, minFrames, maxFrames))
 		setStatus(Status::Error, "inner plugin failed to activate");
@@ -219,6 +210,7 @@ bool PluginCircuitPlugin::activate(double sampleRate, uint32_t minFrames, uint32
 }
 
 void PluginCircuitPlugin::deactivate() {
+	DawCall call(*this);
 	gestures_.requestCloseAll(); // closed (GESTURE_END to the DAW) at the first process or flush after this
 	lockInner();
 	if (audioStarted_ && audioStarted_->started) { // host stopped processing without stop_processing reaching us
@@ -230,7 +222,7 @@ void PluginCircuitPlugin::deactivate() {
 	if (current_) current_->inner->deactivate();
 	active_ = false;
 	workbench_.setAudio(false, sampleRate_);
-	housekeeping();
+	if (isMainThread()) housekeeping();
 }
 
 bool PluginCircuitPlugin::startProcessing() {
@@ -499,7 +491,9 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 	outerOut_ = p->out_events;
 	const MacroMap *map = macros_.load(std::memory_order_acquire);
 
-	if (innerLock_.test_and_set(std::memory_order_acquire)) { // main thread is swapping
+	if (offline_.load(std::memory_order_relaxed)) {
+		lockInner(); // a render may wait for the main thread's swap: it takes a moment
+	} else if (innerLock_.test_and_set(std::memory_order_acquire)) { // main thread is swapping
 		translateEvents(p->in_events, nullptr, nullptr, false, false); // UI events wait for the next block
 		passThrough(p);
 		outerOut_ = nullptr;
@@ -699,13 +693,14 @@ void PluginCircuitPlugin::stopEditorTimer() {
 
 void PluginCircuitPlugin::onMainThread() {
 	std::unique_lock work(mainWork_, std::try_to_lock);
-	if (!work) return; // a state is being loaded on another thread, and asks for this call again
+	if (!work) return; // a DawCall on another thread, which asks for this call again
 	if (current_) current_->inner->onMainThread();
 	housekeeping();
 }
 
 // ---- state ------------------------------------------------------------------------------------------
 bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
+	DawCall call(*this);
 	std::vector<uint8_t> bytes;
 	if (!current_ && missingState_) {
 		auto kept = *missingState_; // a plugin we couldn't load: keep its state untouched
@@ -745,7 +740,6 @@ bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
 }
 
 bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
-	std::lock_guard work(mainWork_);
 	std::vector<uint8_t> bytes;
 	uint8_t buf[4096];
 	while (true) {
@@ -760,26 +754,65 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 		setStatus(Status::Error, error);
 		return false;
 	}
+	dropHandedState(); // an older one
+	if (isMainThread()) {
+		applyState(std::move(*state));
+		return true;
+	}
+	const auto handed = std::make_shared<HandedState>();
+	handed->state = std::move(*state);
+	{
+		std::lock_guard<std::mutex> lock(handedMutex_);
+		handedState_ = handed;
+	}
+	host_->request_callback(host_);
+	handed->applied.wait(openWait); // in vain if the main thread waits for us: then it follows as soon as that runs again
+	return true;
+}
+
+void PluginCircuitPlugin::dropHandedState() {
+	std::lock_guard<std::mutex> lock(handedMutex_);
+	if (handedState_) handedState_->applied.end();
+	handedState_.reset();
+}
+
+void PluginCircuitPlugin::takeHandedState() {
+	std::shared_ptr<HandedState> handed;
+	{
+		std::lock_guard<std::mutex> lock(handedMutex_);
+		if (!handedState_) return;
+		if (finishing_) return host_->request_callback(host_);
+		handed = std::move(handedState_);
+	}
+	applyState(std::move(handed->state));
+	handed->applied.end();
+}
+
+void PluginCircuitPlugin::applyState(HostState newest) {
+	std::lock_guard work(mainWork_);
+	auto *state = &newest;
+	dropLoad(); // it belongs to the state before this one
 	setInstance(state->instance); // ours, whatever happens to the plugin
 	const bool samePatch = patchLoaded() && state->patch.module && patch_.module && *state->patch.module == *patch_.module;
 	patch_ = state->patch;
 	patchError_.clear();
-	nextJob_.reset(); // it belongs to the state before this one
 	++patchRevision_;
 	if (state->empty()) {
 		uiUnload();
+		setStatus(Status::Empty);
 		publishMacros(state->macros);
 		for (uint32_t i = 0; i < kNumMacros; ++i) macroValues_[i].store(state->macroValues[i]);
 		if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT);
 		stateVersion_++;
-		return true;
+		return;
 	}
 	// same plugin already loaded: apply in place
 	if (samePatch || (current_ && !current_->patch && !state->patch.module && current_->inner->pluginId() == state->pluginId &&
 	                  current_->meta.moduleSha256 == state->moduleSha256)) {
 		applyHostState(*current_->inner, *state);
 		if (auto *table = paramTable()) refreshParamValues(*table, *current_->inner); // the state changed them
-		return true;
+		setStatus(Status::Ready, current_->meta.name);
+		return;
 	}
 	LoadJob job;
 	job.pluginId = state->pluginId;
@@ -789,16 +822,9 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 	job.patchName = state->patch.name;
 	job.state = std::move(*state);
 	const bool here = job.patch || !Catalog::cachedPackage(job.sha256).empty(); // nothing to download
-	const bool offline = offline_.load(std::memory_order_relaxed);
-	if (offline && !finishing_) holdRender_.store(true, std::memory_order_release);
 	startLoad(std::move(job));
-	if (offline) {
-		waitForLoadToRender();
-	} else if (here && overdueLoads.load() == 0 && !waitForLoad(Clock::now() + waitLimit("PLUGINCIRCUIT_OPEN_WAIT_MS", kOpenWait)) && !finishing_) {
-		overdue_ = true;
-		++overdueLoads;
-	}
-	return true;
+	if (offline_.load(std::memory_order_relaxed)) waitForLoadToRender();
+	else if (here) waitForLoad(openWait);
 }
 
 void PluginCircuitPlugin::applyHostState(InnerPlugin &inner, const HostState &s, bool tellDaw) {
@@ -864,46 +890,54 @@ std::string PluginCircuitPlugin::moduleError() const {
 }
 
 void PluginCircuitPlugin::startLoad(LoadJob job) {
-	if (loading_) {
-		if (job.patch || job.state) nextJob_ = std::move(job); // only the newest matters
-		else if (hostLog_) hostLog_->log(host_, CLAP_LOG_WARNING, "Plugin Circuit: a load is already running");
+	if (load_ && !job.patch && !job.state) {
+		if (hostLog_) hostLog_->log(host_, CLAP_LOG_WARNING, "Plugin Circuit: a load is already running");
 		return;
 	}
-	runLoad(std::move(job));
+	dropLoad();
+	missingState_.reset();
+	setStatus(job.patch ? Status::Compiling : Status::Fetching, job.patch ? job.patchName : job.pluginId);
+	downloadProgress_ = 0;
+	load_ = std::make_unique<Load>();
+	load_->job = std::move(job);
+	load_->thread = std::thread([this, &load = *load_] {
+		runLoad(load);
+		load.done.end();
+		host_->request_callback(host_);
+	});
 }
 
-void PluginCircuitPlugin::loadDone(std::unique_ptr<LoadJob> job) {
+void PluginCircuitPlugin::dropLoad() {
+	if (!load_) return;
 	{
-		std::lock_guard<std::mutex> lock(jobMutex_);
-		finishedJob_ = std::move(job);
+		std::lock_guard<std::mutex> lock(loaderStatusMutex_);
+		load_->dropped = true;
 	}
-	jobDone_.notify_all();
-	host_->request_callback(host_);
+	load_->done.abandon();
+	droppedLoads_.push_back(std::move(load_));
 }
 
-bool PluginCircuitPlugin::waitForLoad(Clock::time_point until) {
-	if (finishing_) return false;
-	while (loading_) {
-		{
-			std::unique_lock<std::mutex> lock(jobMutex_);
-			if (!jobDone_.wait_until(lock, until, [this] { return finishedJob_ != nullptr; })) return false;
-		}
+void PluginCircuitPlugin::loaderStatus(const Load &load, Status s, const std::string &message) {
+	std::lock_guard<std::mutex> lock(loaderStatusMutex_);
+	if (!load.dropped) setStatus(s, message);
+}
+
+bool PluginCircuitPlugin::waitForLoad(LoadWait &limit) {
+	while (load_ && !finishing_) { // again if the DAW gave us another state meanwhile
+		if (!load_->done.wait(limit)) return false;
 		housekeeping();
 	}
-	return true;
+	return !load_;
 }
 
 void PluginCircuitPlugin::waitForLoadToRender() {
 	std::lock_guard work(mainWork_);
-	if (!loading_ || finishing_) return;
-	if (!renderDeadline_.load()) { // once for each load, however often the DAW comes by here
-		const auto until = Clock::now() + waitLimit("PLUGINCIRCUIT_RENDER_WAIT_MS", kRenderWait);
-		renderDeadline_ = until.time_since_epoch().count();
-	}
-	const Clock::time_point until{Clock::duration(renderDeadline_.load())};
-	if (Clock::now() < until) {
-		holdRender_.store(true, std::memory_order_release);
-		if (!waitForLoad(until)) reportError("load", "The DAW rendered without the plugin: it took too long to load");
+	takeHandedState();
+	if (!load_ || finishing_) return;
+	holdRender_.store(true, std::memory_order_release);
+	if (!waitForLoad(renderWait) && load_ && !load_->reportedLate) {
+		load_->reportedLate = true;
+		reportError("load", "The DAW rendered without the plugin: it took too long to load");
 	}
 	holdRender_.store(false, std::memory_order_release);
 }
@@ -911,11 +945,7 @@ void PluginCircuitPlugin::waitForLoadToRender() {
 // Only while the main thread is in waitForLoadToRender(), so somebody does finish the load
 void PluginCircuitPlugin::waitInProcess() {
 	if (isMainThread()) return;
-	while (holdRender_.load(std::memory_order_acquire)) {
-		const int64_t until = renderDeadline_.load();
-		if (until && Clock::now().time_since_epoch().count() >= until) return;
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
+	while (holdRender_.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 bool PluginCircuitPlugin::renderSet(clap_plugin_render_mode mode) {
@@ -925,94 +955,90 @@ bool PluginCircuitPlugin::renderSet(clap_plugin_render_mode mode) {
 	return true;
 }
 
-void PluginCircuitPlugin::runLoad(LoadJob job) {
-	loading_ = true;
-	renderDeadline_ = 0;
-	if (loadThread_.joinable()) loadThread_.join();
-	missingState_.reset();
-	setStatus(job.patch ? Status::Compiling : Status::Fetching, job.patch ? job.patchName : job.pluginId);
-	downloadProgress_ = 0;
-	loadThread_ = std::thread([this, job = std::move(job)]() mutable {
-		auto result = std::make_unique<LoadJob>(std::move(job));
-		std::string error;
-		CatalogPlugin meta;
-		if (result->patch) {
-			meta.name = result->patchName;
-			result->module = WclapLibrary::openModule(*result->patch, error);
-			result->error = error;
-			if (result->module) {
-				const auto descriptors = result->module->descriptors();
-				if (descriptors.empty()) result->module.reset(), result->error = "The compiled patch holds no plugin";
-				else result->pluginId = meta.id = descriptors[0].id;
-			}
-			result->meta = meta;
-			loadDone(std::move(result));
-			return;
-		}
-		// 1. metadata: a session's package that is here needs no network; otherwise the catalog first, and the local
-		// cache without one
-		const bool here = result->state && !Catalog::cachedPackage(result->sha256).empty();
-		if (auto fetched = here ? std::nullopt : Catalog::fetchPlugin(result->pluginId, error)) {
-			meta = *fetched;
-		} else {
-			for (auto &p : Catalog::installedPlugins())
-				if (p.id == result->pluginId && (result->sha256.empty() || p.sha256 == result->sha256)) meta = p;
-			if (meta.id.empty() && !result->sha256.empty() && !Catalog::cachedPackage(result->sha256).empty()) {
-				meta.id = result->pluginId;
-				meta.sha256 = result->sha256;
-				if (result->state) {
-					meta.name = result->state->pluginName;
-					meta.vendor = result->state->vendor;
-					meta.packageId = result->state->packageId;
-					meta.moduleSha256 = result->state->moduleSha256;
-				}
-			}
-		}
-		if (meta.id.empty()) {
-			result->error = "not in the catalog or the local cache: " + error;
-			result->missing = true;
-		} else {
-			// a state from another session pins the exact package
-			if (result->state && !result->state->packageSha256.empty()) meta.sha256 = result->state->packageSha256;
-			setStatus(Status::Downloading, meta.name);
-			auto dir = Catalog::ensurePackage(meta.sha256, [this](uint64_t got, uint64_t total) {
-				downloadProgress_ = total ? double(got) / double(total) : 0.0; // the plugin store shows it
-				return true;
-			}, error);
-			if (dir.empty()) {
-				result->error = "download failed: " + error;
-				result->missing = true;
-			} else {
-				// hold the package (a delete from the settings page skips it from now on); if a delete got it first,
-				// fetch it again and hold that
-				result->inUse = PackageCache::InUse(meta.sha256);
-				for (int attempt = 0; !result->inUse.held() && attempt < 3 && !dir.empty(); ++attempt) {
-					dir = Catalog::ensurePackage(meta.sha256, {}, error);
-					if (!dir.empty()) result->inUse = PackageCache::InUse(meta.sha256);
-				}
-			}
-			if (dir.empty() || !result->inUse.held()) {
-				result->error = "download failed: " + (error.empty() ? std::string("the package was deleted while loading") : error);
-				result->missing = true;
-			} else {
-				PackageCache::markUsed(meta.sha256);
-				Catalog::writeMeta(meta.sha256, meta);
-				setStatus(Status::Compiling, meta.name);
-				result->module = WclapLibrary::open(utf8(dir), utf8(Paths::pluginData(meta.packageId.empty() ? meta.id : meta.packageId)), error);
-				if (!result->module) result->error = error;
-			}
+void PluginCircuitPlugin::runLoad(Load &load) {
+	auto *result = &load.job;
+	// The bridge compiles one module at a time. Waiting for that here lets a dropped load leave the queue.
+	static std::mutex compiling;
+	std::string error;
+	CatalogPlugin meta;
+	if (result->patch) {
+		meta.name = result->patchName;
+		std::lock_guard<std::mutex> turn(compiling);
+		if (load.dropped) return;
+		result->module = WclapLibrary::openModule(*result->patch, error);
+		result->error = error;
+		if (result->module) {
+			const auto descriptors = result->module->descriptors();
+			if (descriptors.empty()) result->module.reset(), result->error = "The compiled patch holds no plugin";
+			else result->pluginId = meta.id = descriptors[0].id;
 		}
 		result->meta = meta;
-		loadDone(std::move(result));
-	});
+		return;
+	}
+	// 1. metadata: a session's package that is here needs no network; otherwise the catalog first, and the local
+	// cache without one
+	const bool here = result->state && !Catalog::cachedPackage(result->sha256).empty();
+	if (auto fetched = here ? std::nullopt : Catalog::fetchPlugin(result->pluginId, error)) {
+		meta = *fetched;
+	} else {
+		for (auto &p : Catalog::installedPlugins())
+			if (p.id == result->pluginId && (result->sha256.empty() || p.sha256 == result->sha256)) meta = p;
+		if (meta.id.empty() && !result->sha256.empty() && !Catalog::cachedPackage(result->sha256).empty()) {
+			meta.id = result->pluginId;
+			meta.sha256 = result->sha256;
+			if (result->state) {
+				meta.name = result->state->pluginName;
+				meta.vendor = result->state->vendor;
+				meta.packageId = result->state->packageId;
+				meta.moduleSha256 = result->state->moduleSha256;
+			}
+		}
+	}
+	if (meta.id.empty()) {
+		result->error = "not in the catalog or the local cache: " + error;
+		result->missing = true;
+	} else {
+		// a state from another session pins the exact package
+		if (result->state && !result->state->packageSha256.empty()) meta.sha256 = result->state->packageSha256;
+		loaderStatus(load, Status::Downloading, meta.name);
+		auto dir = Catalog::ensurePackage(meta.sha256, [this, &load](uint64_t got, uint64_t total) {
+			if (load.dropped) return false;
+			downloadProgress_ = total ? double(got) / double(total) : 0.0; // the plugin store shows it
+			return true;
+		}, error);
+		if (dir.empty()) {
+			result->error = "download failed: " + error;
+			result->missing = true;
+		} else {
+			// hold the package (a delete from the settings page skips it from now on); if a delete got it first,
+			// fetch it again and hold that
+			result->inUse = PackageCache::InUse(meta.sha256);
+			for (int attempt = 0; !result->inUse.held() && attempt < 3 && !dir.empty(); ++attempt) {
+				dir = Catalog::ensurePackage(meta.sha256, {}, error);
+				if (!dir.empty()) result->inUse = PackageCache::InUse(meta.sha256);
+			}
+		}
+		if (dir.empty() || !result->inUse.held()) {
+			result->error = "download failed: " + (error.empty() ? std::string("the package was deleted while loading") : error);
+			result->missing = true;
+		} else {
+			PackageCache::markUsed(meta.sha256);
+			Catalog::writeMeta(meta.sha256, meta);
+			loaderStatus(load, Status::Compiling, meta.name);
+			std::lock_guard<std::mutex> turn(compiling);
+			if (load.dropped) return;
+			result->module = WclapLibrary::open(utf8(dir), utf8(Paths::pluginData(meta.packageId.empty() ? meta.id : meta.packageId)), error);
+			if (!result->module) result->error = error;
+		}
+	}
+	result->meta = meta;
 }
 
 InnerHostCallbacks PluginCircuitPlugin::makeInnerCallbacks() {
 	InnerHostCallbacks cb;
 	cb.requestCallback = [this] { host_->request_callback(host_); };
 	cb.requestRestart = [this] {
-		if (finishing_) restartAsked_ = true; // the DAW may stop its render thread for it, which may be waiting for the load
-		else host_->request_restart(host_);
+		if (restart_.ask()) host_->request_restart(host_);
 	};
 	cb.requestProcess = [this] { host_->request_process(host_); };
 	cb.paramsRescan = [this](clap_param_rescan_flags flags) {
@@ -1191,7 +1217,8 @@ std::string PluginCircuitPlugin::changeInstance(const choc::value::ValueView &ch
 
 void PluginCircuitPlugin::housekeeping() {
 	std::unique_lock work(mainWork_, std::try_to_lock);
-	if (!work) return; // a state is being loaded on another thread, which does this itself
+	if (!work) return; // a DawCall on another thread, which asks for onMainThread() again
+	takeHandedState();
 	Settings::poll(); // another process changed settings.json
 	// errors: the bridge's diagnostics since the last look, and the module's own (sticky: reported once)
 	for (const auto end = bridgelog::end(); bridgeCursor_ < end; ++bridgeCursor_) {
@@ -1206,29 +1233,20 @@ void PluginCircuitPlugin::housekeeping() {
 	} else if (e.empty()) {
 		lastModuleError_.clear();
 	}
-	std::unique_ptr<LoadJob> job;
-	{
-		std::lock_guard<std::mutex> lock(jobMutex_);
-		job = std::move(finishedJob_);
+	if (load_ && !finishing_ && load_->done.ended()) {
+		const auto load = std::move(load_);
+		load->thread.join();
+		finishing_ = true;
+		restart_.hold(); // the DAW may stop its render thread for it, which may be waiting for the load
+		finishLoad(std::make_unique<LoadJob>(std::move(load->job)));
+		finishing_ = false;
+		if (restart_.release()) host_->request_restart(host_);
 	}
-	if (job) {
-		if (loadThread_.joinable()) loadThread_.join();
-		if (overdue_) --overdueLoads;
-		overdue_ = false;
-		if (!nextJob_) { // else nobody wants this one any more
-			finishing_ = true;
-			finishLoad(std::move(job));
-			finishing_ = false;
-			if (restartAsked_.exchange(false)) host_->request_restart(host_);
-		}
-		if (nextJob_) {
-			auto next = std::move(*nextJob_);
-			nextJob_.reset();
-			runLoad(std::move(next));
-		} else {
-			loading_ = false;
-		}
-	}
+	std::erase_if(droppedLoads_, [](auto &load) {
+		if (!load->done.ended()) return false;
+		load->thread.join();
+		return true;
+	});
 	// free retired slots once the audio thread has let go of them
 	bool audioIdle = !processing_.load();
 	for (auto it = retiredSlots_.begin(); it != retiredSlots_.end();) {

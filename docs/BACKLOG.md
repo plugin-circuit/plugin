@@ -27,6 +27,9 @@ in upstream code are listed in `UPSTREAM.md`.
   in its view (`PageRequests`). VoiceOver's press (VO-Space) goes to WebKit's page process and brings the view no event,
   and WebKit's public headers have no way to recognise one. A refused save is explained by a message, a refused link isn't. Ways out:
   Tab and Enter, or VO-Shift-Space (a real mouse click). Not tried with VoiceOver running.
+- **Several exports in one click on Linux.** WebKit starts only the last of several download links clicked at once; the
+  bridge asks again for the others (`PageDownloads`). On Linux it can't see links outside of the document, so of several
+  such files only the last is offered, without a message.
 - **Catalog-wide GUI check.** Open every catalog plugin's GUI in the test harness (`tests/editor_resize_test.mm`):
   created, fills its area, a message round trip with the DSP, screenshots at a few sizes. Run on upload. The earlier
   catalog check only tested audio, which is how the GUI bugs in `UPSTREAM.md` went unnoticed.

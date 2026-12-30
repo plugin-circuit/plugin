@@ -19,11 +19,12 @@ public:
 		Valid,    //
 		Needed,   // it wants one, and there is none
 		Rejected, // mistyped, revoked or expired: not sent again, as the store locks out who sends many
-		Limited,  // locked out for some minutes
+		Limited,  // locked out for some minutes, with a valid one, too
 	};
 	static Access access();
-	static bool denied() { return access() == Access::Needed || access() == Access::Rejected; }
+	static bool denied() { return access() == Access::Needed || access() == Access::Rejected || access() == Access::Limited; }
 	static bool allowed() { return access() == Access::Valid || access() == Access::Open; }
+	static bool worthRetrying(); // allowed(), or a lockout should be over: what was refused may be asked for again
 	static std::string user(); // whose invite it is, while it's valid
 	// Whether the Build view can publish: not to a store that wants an invite, as its upload (the breadboard repo's)
 	// sends none, nor where uploads are closed. True until the store has been asked.
@@ -42,6 +43,7 @@ public:
 	static bool refused(const std::string &token) { return !token.empty() && access() == Access::Rejected; }
 	static void answered(const std::string &url, const std::string &token, long status);
 	static std::string whyDenied(); // for people
+	static std::string whyLimited();
 };
 
 } // namespace plugincircuit

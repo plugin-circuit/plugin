@@ -1,5 +1,6 @@
 #include "core/Invite.h"
 
+#include "core/PackageCache.h"
 #include "core/Util.h"
 
 #include <choc/text/choc_JSON.h>
@@ -7,9 +8,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <random>
+#include <string_view>
 
 namespace plugincircuit {
 
@@ -19,7 +23,7 @@ fs::path file() { return Paths::root() / "invite.json"; } // {"<the store's addr
 std::mutex mutex;
 std::string base, code, name; // the store they belong to, the invite, its user
 fs::file_time_type seen{};
-std::chrono::steady_clock::time_point lastPoll{};
+std::chrono::steady_clock::time_point lastPoll{}, limitedAt{};
 std::atomic<Invite::Access> current{Invite::Access::Unknown};
 std::atomic<bool> uploadsClosed{false}; // the store says so
 std::atomic<uint64_t> versionCounter{1};
@@ -47,8 +51,36 @@ choc::value::Value read() {
 	return choc::value::createObject("Invites");
 }
 
-bool plausible(const std::string &s) { // it goes into a header
-	return !s.empty() && s.size() <= 64 && std::all_of(s.begin(), s.end(), [](unsigned char c) { return c < 128 && (isalnum(c) || c == '-'); });
+// The store's form of an invite, PC- and five groups of five, however it was typed; "" if it can't be one: a part of one
+// would count as one of the 20 wrong tries. As normalizeCode() in the website's access.ts.
+std::string canonical(const std::string &typed) {
+	std::string s;
+	for (size_t i = 0; i < typed.size(); ++i) {
+		const auto c = (unsigned char)typed[i];
+		if (c == 0xe2 && i + 2 < typed.size() && (unsigned char)typed[i + 1] == 0x80 && (unsigned char)typed[i + 2] >= 0x90 && (unsigned char)typed[i + 2] <= 0x95) i += 2; // a dash made longer by a mail app
+		else if (c == 0xc2 && i + 1 < typed.size() && (unsigned char)typed[i + 1] == 0xa0) ++i; // a space that doesn't break
+		else if (c != '-' && !isspace(c)) s += char(toupper(c));
+	}
+	if (s.size() == 27 && s.starts_with("PC")) s.erase(0, 2);
+	if (s.size() != 25) return {};
+	std::string out = "PC";
+	for (size_t i = 0; i < s.size(); ++i) {
+		const char c = s[i] == 'O' ? '0' : s[i] == 'I' || s[i] == 'L' ? '1' : s[i];
+		if (std::string_view("0123456789ABCDEFGHJKMNPQRSTVWXYZ").find(c) == std::string_view::npos) return {};
+		if (i % 5 == 0) out += '-';
+		out += c;
+	}
+	return out;
+}
+
+// An invite only goes over https, except to a store on this machine (development)
+bool safe(const std::string &store) {
+	static constexpr std::string_view plain = "http://";
+	if (store.starts_with("https://")) return true;
+	if (!store.starts_with(plain)) return false;
+	const auto host = store.substr(plain.size(), store.find('/', plain.size()) - plain.size());
+	return host.find('@') == std::string::npos &&
+	       (host.starts_with("[::1]") || host.substr(0, host.find(':')) == "localhost" || host.substr(0, host.find(':')) == "127.0.0.1");
 }
 
 void refresh() { // under the mutex
@@ -56,14 +88,14 @@ void refresh() { // under the mutex
 	const auto now = stamp();
 	if (store == base && now == seen) return;
 	const auto all = read();
-	auto found = all.hasObjectMember(store) ? all[store].getWithDefault<std::string>("") : std::string();
-	if (!plausible(found)) found.clear();
+	auto found = canonical(all.hasObjectMember(store) ? all[store].getWithDefault<std::string>("") : std::string());
 	const bool same = store == base && found == code;
 	base = store;
 	seen = now;
 	code = std::move(found);
 	if (!same) {
 		++versionCounter;
+		limitedAt = {};
 		become(Invite::Access::Unknown);
 	}
 }
@@ -89,11 +121,14 @@ bool Invite::entered() {
 }
 
 std::string Invite::set(const std::string &typed) {
-	std::string next;
-	for (const char c : typed)
-		if (!isspace((unsigned char)c)) next += char(toupper((unsigned char)c));
-	if (!next.empty() && !plausible(next)) return "This doesn't look like an invite";
+	const auto next = canonical(typed);
+	if (next.empty() && !std::all_of(typed.begin(), typed.end(), [](unsigned char c) { return isspace(c); }))
+		return "This isn't a whole invite: PC- and five groups of five letters and digits";
+	if (!next.empty() && !safe(Paths::apiBase())) return "The store's address isn't https: it doesn't get an invite";
 	std::lock_guard lock(mutex);
+	std::error_code ec;
+	fs::create_directories(Paths::root(), ec);
+	const FileLock others(Paths::root() / "invite.lock"); // from reading the file to replacing it
 	refresh();
 	auto all = choc::value::createObject("Invites"); // the other stores'
 	const auto before = read();
@@ -101,11 +136,8 @@ std::string Invite::set(const std::string &typed) {
 		if (const auto m = before.getObjectMemberAt(i); base != m.name) all.addMember(m.name, m.value);
 	if (!next.empty()) all.addMember(base, next);
 
-	std::error_code ec;
-	fs::create_directories(Paths::root(), ec);
 	auto tmp = file();
-	tmp += ".tmp";
-	fs::remove(tmp, ec);
+	tmp += "." + std::to_string(std::random_device{}()) + ".tmp";
 	bool written = false;
 	{
 		std::ofstream f(tmp, std::ios::binary);
@@ -126,6 +158,7 @@ std::string Invite::set(const std::string &typed) {
 	seen = stamp();
 	code = next;
 	++versionCounter;
+	limitedAt = {};
 	become(Access::Unknown);
 	return {};
 }
@@ -142,12 +175,14 @@ std::string Invite::tokenFor(const std::string &url) {
 	std::lock_guard lock(mutex);
 	refresh();
 	if (!url.starts_with(base + "/") || url == base + "/v1/health") return {}; // whether it's there is for everyone to know
-	return code;
+	return safe(base) ? code : std::string();
 }
 
 void Invite::answered(const std::string &url, const std::string &token, long status) {
 	std::lock_guard lock(mutex);
-	if (!url.starts_with(base + "/") || token != code) return; // it has changed meanwhile
+	if (!url.starts_with(base + "/") || url == base + "/v1/health" || token != code) return; // it has changed meanwhile
+	if (status == 429) limitedAt = std::chrono::steady_clock::now();
+	else if (status > 0 && status != 401 && current.load() == Access::Limited) become(Access::Unknown); // it's over
 	if (status == 401) become(code.empty() ? Access::Needed : Access::Rejected);
 	else if (status == 429) become(Access::Limited);
 }
@@ -180,7 +215,20 @@ void Invite::check() {
 	become(now, who);
 }
 
+bool Invite::worthRetrying() {
+	if (allowed()) return true;
+	if (access() != Access::Limited && access() != Access::Unknown) return false;
+	const char *ms = std::getenv("PLUGINCIRCUIT_LOCKOUT_MS"); // tests set it
+	std::lock_guard lock(mutex);
+	if (limitedAt == std::chrono::steady_clock::time_point{}) return false; // the invite just isn't checked yet
+	if (current.load() == Access::Unknown) return true; // the store has answered since
+	return std::chrono::steady_clock::now() - limitedAt >= (ms && *ms ? std::chrono::milliseconds(std::atoi(ms)) : std::chrono::minutes(15)); // the store's
+}
+
+std::string Invite::whyLimited() { return "Too many tries: the store takes no more from here for up to 15 minutes"; }
+
 std::string Invite::whyDenied() {
+	if (access() == Access::Limited) return whyLimited();
 	return access() == Access::Needed ? "The Plugin Circuit store needs an invite" : "Your Plugin Circuit invite isn't valid";
 }
 

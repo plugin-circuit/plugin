@@ -77,4 +77,17 @@ public:
 	};
 };
 
+// For a file that several processes read, change and write back: only one of them at a time, while this lives. Goes on
+// without the lock in a folder that can't lock, or if somebody keeps it for 2 s (a suspended process).
+class FileLock {
+public:
+	explicit FileLock(const fs::path &file);
+	~FileLock();
+	FileLock(const FileLock &) = delete;
+	FileLock &operator=(const FileLock &) = delete;
+
+private:
+	intptr_t fd_;
+};
+
 } // namespace plugincircuit

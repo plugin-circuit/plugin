@@ -343,4 +343,13 @@ PackageCache::InUse &PackageCache::InUse::operator=(InUse &&o) noexcept {
 	return *this;
 }
 
+FileLock::FileLock(const fs::path &file) : fd_(openLockFile(file)) {
+	for (int i = 0; i < 200 && fd_ != kNoLock && !lockFile(fd_, true, false) && lockIsTaken(); ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
+FileLock::~FileLock() {
+	if (fd_ != kNoLock) closeLockFile(fd_);
+}
+
 } // namespace plugincircuit

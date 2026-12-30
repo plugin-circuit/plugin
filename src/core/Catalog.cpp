@@ -58,6 +58,7 @@ bool isHexSha(const std::string &s) {
 std::string explain(const HttpResult &r, const char *what) {
 	if (!r.error.empty()) return r.error;
 	if (r.status == 401) return Invite::whyDenied();
+	if (r.status == 429) return Invite::whyLimited();
 	return std::string(what) + " HTTP " + std::to_string(r.status);
 }
 

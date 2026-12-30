@@ -35,7 +35,7 @@ CatalogHealth::PickerToken askForPickerToken(const std::string &base) {
 	const auto r = httpPostString(base + "/v1/picker-token", "{}", 10);
 	if (r.status == 404) return out; // a store from before invites: its picker needs none
 	if (!r.ok()) {
-		out.error = !r.error.empty() ? r.error : r.status == 401 ? Invite::whyDenied() : "HTTP " + std::to_string(r.status);
+		out.error = !r.error.empty() ? r.error : r.status == 401 ? Invite::whyDenied() : r.status == 429 ? Invite::whyLimited() : "HTTP " + std::to_string(r.status);
 		return out;
 	}
 	try {

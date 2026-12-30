@@ -1,0 +1,23 @@
+diff --git a/src/wrapasvst3.cpp b/src/wrapasvst3.cpp
+index adc0d9b..d26729a 100644
+--- a/src/wrapasvst3.cpp
++++ b/src/wrapasvst3.cpp
+@@ -1076,7 +1076,7 @@ void ClapAsVst3::param_rescan(clap_param_rescan_flags flags)
+     }
+   }
+ 
+-  this->componentHandler->restartComponent(vstflags);
++  if (this->componentHandler) this->componentHandler->restartComponent(vstflags);
+ }
+ 
+ void ClapAsVst3::param_clear(clap_id param, clap_param_clear_flags flags)
+@@ -1130,7 +1130,8 @@ void ClapAsVst3::latency_changed()
+ void ClapAsVst3::tail_changed()
+ {
+   // TODO: this could also be kIoChanged, we have to check this
+-  this->componentHandler->restartComponent(Vst::RestartFlags::kLatencyChanged);
++  if (this->componentHandler)
++    this->componentHandler->restartComponent(Vst::RestartFlags::kLatencyChanged);
+ }
+ 
+ void ClapAsVst3::mark_dirty()

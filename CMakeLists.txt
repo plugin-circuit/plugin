@@ -29,6 +29,17 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 		GIT_TAG v0.12.1
 		GIT_SHALLOW ON)
 	FetchContent_MakeAvailable(clap-wrapper)
+	# A DAW may give the VST3 its state or its offline mode before a component handler: a plugin that has loaded by then
+	# tells the DAW of its parameters and tail, and clap-wrapper followed the missing handler. Applied once.
+	set(CLAP_WRAPPER_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/clap-wrapper-no-component-handler.patch)
+	execute_process(COMMAND git apply --reverse --check ${CLAP_WRAPPER_PATCH} WORKING_DIRECTORY ${clap-wrapper_SOURCE_DIR}
+		RESULT_VARIABLE clap_wrapper_patched OUTPUT_QUIET ERROR_QUIET)
+	if (NOT clap_wrapper_patched EQUAL 0)
+		execute_process(COMMAND git apply ${CLAP_WRAPPER_PATCH} WORKING_DIRECTORY ${clap-wrapper_SOURCE_DIR} RESULT_VARIABLE rc)
+		if (NOT rc EQUAL 0)
+			message(FATAL_ERROR "Couldn't apply ${CLAP_WRAPPER_PATCH}")
+		endif()
+	endif()
 endif()
 
 # --- optional: a locally built Wasmtime C API (iOS has no official release) ------------

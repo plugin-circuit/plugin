@@ -309,14 +309,21 @@ PackageCache::InUse::InUse(const std::string &sha256) {
 }
 
 PackageCache::Downloading::Downloading(const std::string &sha256, const std::function<bool()> &goOn)
-	: fd_(openLockFile(Paths::packages() / ".downloads" / (sha256 + ".lock"))) {
-	while (fd_ != kNoLock && !lockFile(fd_, true, false) && lockIsTaken()) { // a folder that can't lock: everybody goes on
+	: path_(Paths::packages() / ".downloads" / (sha256 + ".lock")), fd_(openLockFile(path_)) {
+	while (fd_ != kNoLock && !(locked_ = lockFile(fd_, true, false)) && lockIsTaken()) { // a folder that can't lock: everybody goes on
 		if (!goOn()) {
 			gaveUp_ = true;
 			return;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
+}
+
+bool PackageCache::Downloading::held() const { return locked_ && stillAt(fd_, path_); }
+
+void PackageCache::Downloading::removeFile() {
+	std::error_code ec;
+	if (held()) fs::remove(path_, ec);
 }
 
 PackageCache::Downloading::~Downloading() {

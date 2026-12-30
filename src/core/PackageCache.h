@@ -65,12 +65,15 @@ public:
 		Downloading(const std::string &sha256, const std::function<bool()> &goOn);
 		~Downloading();
 		bool gaveUp() const { return gaveUp_; }
+		bool held() const; // false also in a folder that can't lock
+		void removeFile(); // while held: for a name that nobody uses again
 		Downloading(const Downloading &) = delete;
 		Downloading &operator=(const Downloading &) = delete;
 
 	private:
+		const fs::path path_;
 		intptr_t fd_;
-		bool gaveUp_ = false;
+		bool gaveUp_ = false, locked_ = false;
 	};
 };
 

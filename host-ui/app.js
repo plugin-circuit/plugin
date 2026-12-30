@@ -119,7 +119,7 @@ function setView(view, tellHost = true) {
   }
 }
 
-function apiBase() { return (state.app && state.app.apiBase) || (state.snap && state.snap.apiBase) || "http://127.0.0.1:7790"; }
+function apiBase() { return (state.app && state.app.apiBase) || (state.snap && state.snap.apiBase) || ""; }
 
 // The catalog's reachability is the core's (the app store, PLAN 5.1): the picker loads once it says online, and once the
 // store takes our invite. The core gets a picker token for each load, so the page never sees the invite.

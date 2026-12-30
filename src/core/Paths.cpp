@@ -2,6 +2,10 @@
 
 #include <cstdlib>
 
+#if defined(PLUGINCIRCUIT_NO_STORE)
+#	error "A release needs the store's address: configure with -DPLUGINCIRCUIT_STORE_URL=https://..."
+#endif
+
 namespace plugincircuit {
 
 // The per-user data folder: macOS ~/Library/Application Support/Plugin Circuit, Windows %APPDATA%\Plugin Circuit,
@@ -37,7 +41,7 @@ std::string Paths::apiBase() {
 		while (!s.empty() && s.back() == '/') s.pop_back();
 		if (!s.empty()) return s;
 	}
-	return "http://127.0.0.1:7790";
+	return PLUGINCIRCUIT_STORE;
 }
 
 } // namespace plugincircuit

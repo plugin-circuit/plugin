@@ -56,7 +56,7 @@ struct Paths {
 	static fs::path packages() { return root() / "packages"; } // <sha256>/ extracted bundles
 	static fs::path compiled() { return root() / "compiled"; } // Wasmtime's compile cache (PackageCache)
 	static fs::path pluginData(const std::string &packageId); // presets/cache/var for one package
-	static std::string apiBase();                          // PLUGINCIRCUIT_API env or http://127.0.0.1:7790
+	static std::string apiBase();                          // PLUGINCIRCUIT_API env or the build's PLUGINCIRCUIT_STORE_URL
 };
 
 } // namespace plugincircuit

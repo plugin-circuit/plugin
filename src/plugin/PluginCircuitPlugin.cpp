@@ -36,7 +36,7 @@ static const char *const instFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_
 static const char *const midiFeatures[] = {CLAP_PLUGIN_FEATURE_NOTE_EFFECT, nullptr};
 
 static constexpr clap_plugin_descriptor descriptor(const char *id, const char *name, const char *text, const char *const *features) {
-	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", "http://127.0.0.1:7790", "", "", PLUGINCIRCUIT_VERSION, text, features};
+	return {CLAP_VERSION_INIT, id, name, "Plugin Circuit", PLUGINCIRCUIT_STORE, "", "", PLUGINCIRCUIT_VERSION, text, features};
 }
 const clap_plugin_descriptor PluginCircuitPlugin::descriptors[3] = {
 	descriptor("studio.plugincircuit.host.fx", "Plugin Circuit FX", "Loads WCLAP effects from the Plugin Circuit catalog", fxFeatures),

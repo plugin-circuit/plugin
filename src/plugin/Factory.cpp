@@ -40,7 +40,7 @@ const clap_plugin_factory_as_auv2 auv2Factory = {
 
 const clap_plugin_factory_as_vst3 vst3Factory = {
 	.vendor = "Plugin Circuit",
-	.vendor_url = "http://127.0.0.1:7790",
+	.vendor_url = PLUGINCIRCUIT_STORE,
 	.email_contact = "",
 	.get_vst3_info = [](const clap_plugin_factory_as_vst3 *, uint32_t) -> const clap_plugin_info_as_vst3 * { return nullptr; },
 };

@@ -20,6 +20,25 @@ endif()
 include(FetchContent)
 option(PLUGINCIRCUIT_BUILD_PLUGIN "Build the Plugin Circuit host plugin" ON)
 
+# --- the store's address -------------------------------------------------------------
+# What a user's plugin talks to; the environment variable PLUGINCIRCUIT_API still wins. Development builds go without
+# (the website's server on this machine), a release can't: it would find no store on anyone else's computer.
+set(PLUGINCIRCUIT_STORE_URL "" CACHE STRING "The store's https address, e.g. https://store.example (a release needs it)")
+string(REGEX REPLACE "/+$" "" PLUGINCIRCUIT_STORE "${PLUGINCIRCUIT_STORE_URL}")
+if (PLUGINCIRCUIT_STORE AND NOT PLUGINCIRCUIT_STORE MATCHES "^https://[A-Za-z0-9.-]+(:[0-9]+)?$")
+	message(FATAL_ERROR "PLUGINCIRCUIT_STORE_URL has to be an https address without a path, not \"${PLUGINCIRCUIT_STORE_URL}\"")
+endif()
+get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if (PLUGINCIRCUIT_BUILD_PLUGIN AND NOT PLUGINCIRCUIT_STORE AND NOT multi_config AND CMAKE_BUILD_TYPE MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee]|[Mm][Ii][Nn][Ss][Ii][Zz][Ee][Rr][Ee][Ll])$")
+	message(FATAL_ERROR "A release needs the store's address: -DPLUGINCIRCUIT_STORE_URL=https://... (or build RelWithDebInfo)")
+endif()
+if (NOT PLUGINCIRCUIT_STORE)
+	set(PLUGINCIRCUIT_STORE "http://127.0.0.1:7790")
+	set(no_store $<$<CONFIG:Release,MinSizeRel>:PLUGINCIRCUIT_NO_STORE>) # Visual Studio, Xcode: known when compiling
+endif()
+set_source_files_properties(src/core/Paths.cpp src/plugin/Factory.cpp src/plugin/PluginCircuitPlugin.cpp
+	PROPERTIES COMPILE_DEFINITIONS "PLUGINCIRCUIT_STORE=\"${PLUGINCIRCUIT_STORE}\";${no_store}")
+
 # --- clap-wrapper (VST3 / AUv2 / Standalone around our CLAP) -------------------------
 if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	set(CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES TRUE)

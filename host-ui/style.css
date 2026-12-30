@@ -274,7 +274,8 @@ body.offline #offline, body.closed:not(.offline) #closed { display: block; }
 .overlay { position: absolute; inset: 0; display: none; place-items: center; z-index: 4; background: color-mix(in srgb, var(--c-bg) 96%, transparent); }
 /* the Build view says itself how its patch is doing */
 body.loading:not([data-view="build"]) #overlay { display: grid; }
-body:not(.denied) #enterInvite, body.denied #retryLoad, body.denied #enterInvite + button { display: none; }
+body:not(.needs-invite) #enterInvite, body.needs-invite #retryLoad, body.needs-invite #chooseAnother,
+body.newer-session #retryLoad, body:not(.stopped-again) #defaultsLoad { display: none; }
 /* not over Browse or Settings: "Choose another" leads there */
 body.missing:not([data-view="browse"]):not([data-view="settings"]):not([data-view="build"]) #missing { display: grid; }
 .loader { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 300px; text-align: center; }

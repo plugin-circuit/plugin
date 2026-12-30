@@ -155,9 +155,7 @@ api.onEvent("picker.token", ({ load, token, error }) => {
 const closed = () => !!state.app && ["needed", "rejected", "limited"].includes(state.app.access);
 function renderInvite() {
   const { access, user, hasInvite, online } = state.app;
-  const was = document.body.classList.contains("closed");
   document.body.classList.toggle("closed", closed());
-  document.body.classList.toggle("denied", access === "needed" || access === "rejected");
   $("closedTitle").textContent = access === "rejected" ? "Your invite isn't valid" : access === "limited" ? "Too many tries" : "Enter your invite";
   $("closedText").textContent = access === "rejected" ? "Check it for typos, or ask the person who sent it for a new one."
     : access === "limited" ? "The store lets you try again in 15 minutes." : "The store is open to invited testers for now.";
@@ -167,11 +165,16 @@ function renderInvite() {
     : access === "limited" ? "Too many tries. Try again in 15 minutes."
     : !hasInvite ? "No invite yet."
     : online === false ? "Saved. It's checked once the store can be reached." : "Checking…";
+  const copies = state.app.olderCopies || [];
+  $("olderCopies").hidden = copies.length === 0;
+  $("olderCopies").textContent = `There is another copy of Plugin Circuit in your own plug-in folder, and your DAW may use that one: ${copies.join(", ")}. If it's an older one, quit your DAW and move it to the Trash.`;
   $("version").textContent = `Plugin Circuit ${state.app.version || ""}`;
   $("inviteRemove").hidden = !hasInvite;
   if (!hasInvite) $("inviteRemove").textContent = "Remove";
   if (access === "valid") for (const note of document.querySelectorAll(".invite-note")) note.textContent = "";
-  if (was && !closed()) for (const input of document.querySelectorAll(".invite input")) input.value = "";
+  // what was typed stays until the store has taken it: a typo is easier to find in it than to type all of it again
+  if ((access === "valid" || access === "open") && access !== state.access) for (const input of document.querySelectorAll(".invite input")) input.value = "";
+  state.access = access;
   if (closed()) renderInstalled();
 }
 for (const form of document.querySelectorAll("[data-invite]")) {
@@ -182,7 +185,7 @@ for (const form of document.querySelectorAll("[data-invite]")) {
     if (!invite) return;
     note.classList.remove("bad");
     note.textContent = "Checking…";
-    api.command("app.setInvite", { invite }).then(() => { note.textContent = ""; input.value = ""; })
+    api.command("app.setInvite", { invite }).then(() => { note.textContent = ""; })
       .catch((err) => { note.classList.add("bad"); note.textContent = err.message; });
   };
 }
@@ -226,6 +229,10 @@ function render(full) {
   const crashed = !!(plugin && s.moduleError); // the module trapped or timed out: it doesn't run any more
   document.body.classList.toggle("missing", crashed || (!loading && (s.status === "missing" || s.status === "error") && !plugin));
 
+  document.body.classList.toggle("needs-invite", !plugin && !!(s.missing && s.missing.invite)); // the card leads to the field
+  document.body.classList.toggle("newer-session", !plugin && !!(s.missing && s.missing.newer)); // nothing to try again
+  document.body.classList.toggle("stopped-again", crashed && !!s.retried);
+
   if (state.wasLoading && !loading && plugin) {
     // loaded: the wordmark's italic c flashes signal yellow, then fades back
     const mark = document.querySelector(".topbar .wordmark");
@@ -246,6 +253,12 @@ function render(full) {
   st.textContent = label;
   st.className = "status " + (s.status === "ready" ? "ok" : loading ? "warn" : (s.status === "missing" || s.status === "error") ? "bad" : "");
   if (plugin && plugin.latency) st.textContent = `${plugin.latency} smp`;
+  st.title = "";
+  if (plugin && s.kept) {
+    st.textContent = s.kept === "refused" ? "Settings not loaded" : "Old settings kept";
+    st.className = `status ${s.kept === "refused" ? "bad" : "warn"}`;
+    st.title = `${s.kept === "refused" ? `${plugin.name || plugin.id} didn't take this session's settings.` : `${plugin.name || plugin.id} runs with its default settings.`} The session keeps the old ones until you change something here.`;
+  }
 
   for (const b of document.querySelectorAll(".tabs button"))
     b.disabled = !plugin && b.dataset.view !== "browse";
@@ -258,7 +271,12 @@ function render(full) {
   renderPixels(loading, s.status === "downloading" ? s.progress || 0 : null);
   if (crashed) {
     $("missingTitle").textContent = `${plugin.name || plugin.id} stopped`;
-    $("missingText").textContent = `${s.moduleError}. Retry loads it again, with its default settings.`;
+    $("missingText").textContent = s.retried
+      ? `${s.moduleError}. It isn't the first time: you can start it with its default settings. Your session keeps the old ones until you change something.`
+      : `${s.moduleError}. Retry loads it again, with the settings of your session.`;
+  } else if (s.missing && s.missing.newer) {
+    $("missingTitle").textContent = "This session comes from a newer version";
+    $("missingText").textContent = "Update Plugin Circuit to open it. The session stays as it is until you choose a plugin.";
   } else if (s.missing) {
     $("missingTitle").textContent = `${s.missing.name || s.missing.id} is unavailable`;
     $("missingText").textContent = s.message || "";
@@ -664,9 +682,9 @@ $("saveReport").onclick = () => {
 };
 $("retryCatalog").onclick = () => command("app.checkCatalog");
 $("refreshCatalog").onclick = () => { command("app.checkCatalog"); ensurePicker(true); };
-$("retryLoad").onclick = () => {
+for (const [button, defaults] of [["retryLoad", false], ["defaultsLoad", true]]) $(button).onclick = () => {
   const m = state.snap && (state.snap.missing || (state.snap.moduleError && state.snap.plugin)); // unavailable, or stopped
-  if (m) command("plugin.load", { pluginId: m.id, sha256: m.sha256 || "" });
+  if (m) command("plugin.load", { pluginId: m.id, sha256: m.sha256 || "", ...(defaults ? { defaults } : {}) });
 };
 // recent errors (plugin.errors, PLAN 5.2): newest first, under the unavailable / stopped card
 function renderErrors(errors) {

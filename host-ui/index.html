@@ -163,8 +163,9 @@
           </div>
           <div class="group-actions"><button id="saveReport">Save report</button></div>
         </div>
-        <p class="hint">The report is a text file with the versions, your settings, your downloaded plugins and recent messages. It leaves out your invite and file paths. Nothing is sent: read it and send it to us yourself.</p>
+        <p class="hint">The report is a text file with the versions, your settings, your downloaded plugins and recent messages. It leaves out your invite, file paths, mail addresses and the name of your computer. Nothing is sent: read it and send it to us yourself.</p>
         <p class="invite-note" id="reportNote" role="status"></p>
+        <p class="hint" id="olderCopies" hidden></p>
       </section>
 
       <section class="setting-group" data-tab="advanced" role="tabpanel">
@@ -233,8 +234,9 @@
       </details>
       <div class="row">
         <button class="primary cta" id="retryLoad">Retry <span class="arrow" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg></span></button>
+        <button id="defaultsLoad">Default settings</button>
         <button class="primary" id="enterInvite" data-goto="browse">Enter invite</button>
-        <button data-goto="browse">Choose another</button>
+        <button id="chooseAnother" data-goto="browse">Choose another</button>
       </div>
     </div>
   </div>

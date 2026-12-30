@@ -10,6 +10,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# RtAudio's option of this name defaults to ON and stays in the cache: configuring a second time linked the plugins to a
+# libwebview-gui.dylib that only exists in the build folder
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "Everything goes into the plugins themselves" FORCE)
 # Windows: the static MSVC runtime everywhere, as clap-wrapper uses for its own targets (one runtime per binary, and the
 # plugin needs no Visual C++ redistributable on the user's machine)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -281,12 +284,20 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux") # each app its own ID and process
 		target_compile_options(PluginCircuit_${sa}-clap-wrapper-standalone-lib PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/cmake/standalone_app_id.h")
 	endforeach()
 endif()
-# clap-wrapper copies the icon to Resources/Icon.icns but its Info.plist template leaves CFBundleIconFile empty
+# clap-wrapper copies the icon to Resources/Icon.icns but its Info.plist template leaves CFBundleIconFile empty, makes an
+# identifier with a space from the name and has a fixed version
 if (APPLE)
-	foreach(sa PluginCircuit_standalone PluginCircuit_standalone_fx)
-		add_custom_command(TARGET ${sa} POST_BUILD
-			COMMAND /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile Icon" "$<TARGET_FILE_DIR:${sa}>/../Info.plist"
-			VERBATIM)
+	set(standalone_name_standalone "Plugin Circuit")
+	set(standalone_name_standalone_fx "Plugin Circuit FX")
+	foreach(sa standalone standalone_fx)
+		string(REPLACE _ - id ${sa})
+		set(standalone_info_${sa})
+		foreach(entry "CFBundleIconFile Icon" "CFBundleIdentifier studio.plugincircuit.host.${id}" "CFBundleName ${standalone_name_${sa}}"
+				"CFBundleShortVersionString ${PROJECT_VERSION}" "CFBundleVersion ${PROJECT_VERSION}"
+				"NSMicrophoneUsageDescription ${standalone_name_${sa}} plays its audio input through the plugin.")
+			list(APPEND standalone_info_${sa} COMMAND /usr/libexec/PlistBuddy -c "Set :${entry}" "$<TARGET_FILE_DIR:PluginCircuit_${sa}>/../Info.plist")
+		endforeach()
+		add_custom_command(TARGET PluginCircuit_${sa} POST_BUILD ${standalone_info_${sa}} VERBATIM)
 	endforeach()
 endif()
 
@@ -334,7 +345,7 @@ foreach(format clap vst3 auv2 standalone standalone_fx)
 		if (format STREQUAL "auv2") # names the plugins: without it no DAW finds them
 			set(restore COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_BINARY_DIR}/${target}-build-helper-output/auv2_Info.plist ${info})
 		elseif (format MATCHES "^standalone")
-			set(restore COMMAND /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile Icon" ${info})
+			set(restore ${standalone_info_${format}})
 		endif()
 		add_custom_target(sign-${target} ALL VERBATIM
 			${restore}

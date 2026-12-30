@@ -3,6 +3,7 @@
 #include "api/SettingsSchema.h"
 #include "core/Invite.h"
 #include "core/Settings.h"
+#include "core/Support.h"
 
 #include "gui/Editor.h"
 
@@ -852,6 +853,7 @@ void PluginCircuitPlugin::reportError(const std::string &source, const std::stri
 	if (errors_.size() >= 30) errors_.pop_front();
 	errors_.push_back({now, source, message});
 	++errorsVersion_;
+	support::log(source, message);
 }
 
 choc::value::Value PluginCircuitPlugin::errorsValue() {

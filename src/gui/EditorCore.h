@@ -20,6 +20,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -72,6 +73,7 @@ protected:
 	virtual void innerGuiShown() {}                   // e.g. its background colour
 	virtual void clearHolder() {}                     // after the inner GUI is destroyed
 	virtual void openUrl(const std::string &url) = 0;
+	virtual void showFile(const std::filesystem::path &file) = 0; // in the Finder or what the system has
 	virtual void startPlatform() {}                   // e.g. key monitors
 	virtual void stopPlatform() {}
 	virtual void debugSnapshot(const std::string &) {} // PLUGINCIRCUIT_SNAPSHOT

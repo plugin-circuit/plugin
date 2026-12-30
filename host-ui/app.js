@@ -166,6 +166,7 @@ function renderInvite() {
     : access === "limited" ? "Too many tries. Try again in 15 minutes."
     : !hasInvite ? "No invite yet."
     : online === false ? "Saved. It's checked once the store can be reached." : "Checking…";
+  $("version").textContent = `Plugin Circuit ${state.app.version || ""}`;
   $("inviteRemove").hidden = !hasInvite;
   if (!hasInvite) $("inviteRemove").textContent = "Remove";
   if (access === "valid") for (const note of document.querySelectorAll(".invite-note")) note.textContent = "";
@@ -634,6 +635,12 @@ $("openCatalog").onclick = () => {
   if (p) command("app.openUrl", { url: `${apiBase()}/plugins/${encodeURIComponent(p.id)}` });
 };
 $("inviteRemove").onclick = confirmFirst($("inviteRemove"), () => "Remove? Click again", () => command("app.setInvite", { invite: "" }));
+$("saveReport").onclick = () => {
+  const note = $("reportNote");
+  api.command("app.saveReport", { show: true })
+    .then((file) => { note.classList.remove("bad"); note.textContent = `Saved: ${file.split(/[\\/]/).pop()}`; })
+    .catch((err) => { note.classList.add("bad"); note.textContent = err.message; });
+};
 $("retryCatalog").onclick = () => command("app.checkCatalog");
 $("refreshCatalog").onclick = () => { command("app.checkCatalog"); ensurePicker(true); };
 $("retryLoad").onclick = () => {

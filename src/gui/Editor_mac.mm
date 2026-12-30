@@ -171,6 +171,9 @@ protected:
 	void openUrl(const std::string &url) override {
 		[[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]]];
 	}
+	void showFile(const std::filesystem::path &file) override {
+		[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:[NSString stringWithUTF8String:file.c_str()]] ]];
+	}
 
 	// The inner plugin's GUI is its own view (a WCLAP webview GUI is a WKWebView): once clicked it has the keyboard
 	// focus, and the host page no longer sees key events. While the on-screen keyboard is open, copy the note keys (by

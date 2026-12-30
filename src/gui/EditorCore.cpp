@@ -3,6 +3,7 @@
 #include "core/Catalog.h"
 #include "core/CatalogHealth.h"
 #include "core/Invite.h"
+#include "core/Support.h"
 #include "gui/BuilderFiles.h"
 #include "plugin/PluginCircuitPlugin.h"
 
@@ -290,6 +291,7 @@ void EditorCore::registerApi() {
 		                  v.addMember("access", std::string(access[size_t(Invite::access())]));
 		                  v.addMember("user", Invite::user());
 		                  v.addMember("hasInvite", Invite::entered());
+		                  v.addMember("version", support::version());
 		                  return v;
 	                  },
 	                  [] { return Api::mix(CatalogHealth::version(), Invite::version()); },
@@ -311,8 +313,14 @@ void EditorCore::registerApi() {
 	});
 	api.command("app.log", [](const choc::value::ValueView &a, std::string &) {
 		if (a.isObject() && a.hasObjectMember("text") && a["text"].isString())
-			std::fprintf(stderr, "[plugincircuit ui] %s\n", std::string(a["text"].getString()).c_str());
+			support::log("page", std::string(a["text"].getString()));
 		return choc::value::Value(true);
+	});
+	api.command("app.saveReport", [this](const choc::value::ValueView &a, std::string &error) { // {show}: in the Finder, if true
+		fs::path made;
+		error = support::saveReport(plugin.about(), made);
+		if (error.empty() && a.isObject() && a.hasObjectMember("show") && a["show"].getWithDefault<bool>(false)) showFile(made);
+		return choc::value::Value(support::clean(utf8(made)));
 	});
 	api.command("app.openUrl", [this](const choc::value::ValueView &a, std::string &error) -> choc::value::Value {
 		const std::string url = a.isObject() && a.hasObjectMember("url") && a["url"].isString() ? std::string(a["url"].getString()) : "";
@@ -477,6 +485,7 @@ bool EditorCore::create() {
 	if (view == "plugin" && plugin.patchLoaded()) view = "build";
 	plugin.showSound(view == "build");
 	if (debugUi()) std::fprintf(stderr, "[plugincircuit] editor created, view %s\n", view.c_str());
+	support::log("window", support::version() + "\n" + plugin.about());
 	if (view == "plugin") createInnerGui();
 	startPlatform();
 	timer = choc::messageloop::Timer(50, [this] {

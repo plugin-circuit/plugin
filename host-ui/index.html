@@ -155,6 +155,18 @@
         <p class="hint">The invite opens the store in every Plugin Circuit on this computer. Plugins you downloaded work without it.</p>
       </section>
 
+      <section class="setting-group" data-tab="support" role="tabpanel">
+        <div class="group-head">
+          <div>
+            <div class="group-title">Support</div>
+            <div class="hint" id="version"></div>
+          </div>
+          <div class="group-actions"><button id="saveReport">Save report</button></div>
+        </div>
+        <p class="hint">The report is a text file with the versions, your settings, your downloaded plugins and recent messages. It leaves out your invite and file paths. Nothing is sent: read it and send it to us yourself.</p>
+        <p class="invite-note" id="reportNote" role="status"></p>
+      </section>
+
       <section class="setting-group" data-tab="advanced" role="tabpanel">
         <div class="group-head">
           <div><div class="group-title">Advanced</div></div>
@@ -168,6 +180,7 @@
         <button role="tab" data-tab="cache">Cache</button>
         <button role="tab" data-tab="advanced">Advanced</button>
         <button role="tab" data-tab="invite">Invite</button>
+        <button role="tab" data-tab="support">Support</button>
       </nav>
     </div>
   </section>

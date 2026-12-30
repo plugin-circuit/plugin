@@ -79,6 +79,13 @@ Value PluginCircuitPlugin::paramValues(ParamTable &table, bool full) {
 	return values;
 }
 
+std::string PluginCircuitPlugin::about() const {
+	const auto text = [](const char *s) { return std::string(s ? s : "?"); };
+	std::string out = "in: " + text(host_->name) + " " + text(host_->version) + " (" + text(host_->vendor) + ")\nas: " + kindName() + "\n";
+	if (current_) out += "loaded: " + current_->meta.name + ", " + current_->meta.id + ", " + current_->meta.sha256.substr(0, 12) + (current_->patch ? ", a patch" : "") + "\n";
+	return out + "sample rate: " + std::to_string(int(sampleRate_)) + ", block: " + std::to_string(performance.blockFrames.load(std::memory_order_relaxed)) + "\n";
+}
+
 void PluginCircuitPlugin::registerApi(Api &api) {
 	// ---- plugin: what is loaded (or missing), its status, what else is installed
 	api.store("plugin", {[this] {

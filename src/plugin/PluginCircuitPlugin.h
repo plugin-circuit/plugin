@@ -106,6 +106,7 @@ public:
 	std::string currentPackageSha() const { return current_ ? current_->meta.sha256 : std::string(); } // main thread
 	void packagesChanged() { installedAt_ = {}; ++cacheVersion_; stateVersion_++; } // main thread: packages deleted
 	bool requestHostResize(uint32_t w, uint32_t h); // false: the host refused, keep the current size
+	std::string about() const; // main thread, for a tester's report: the DAW, what is loaded
 	void housekeeping(); // main thread: finish loads, free retired objects
 
 private:

@@ -41,6 +41,13 @@ if (NOT PLUGINCIRCUIT_STORE)
 endif()
 set_source_files_properties(src/core/Paths.cpp src/plugin/Factory.cpp src/plugin/PluginCircuitPlugin.cpp
 	PROPERTIES COMPILE_DEFINITIONS "PLUGINCIRCUIT_STORE=\"${PLUGINCIRCUIT_STORE}\";${no_store}")
+# for a tester's report: what was built (as of the last configure)
+execute_process(COMMAND git describe --always --dirty --abbrev=10 --exclude=* WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+	OUTPUT_VARIABLE commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if (NOT commit)
+	set(commit unknown)
+endif()
+set_source_files_properties(src/core/Support.cpp PROPERTIES COMPILE_DEFINITIONS "PLUGINCIRCUIT_COMMIT=\"${commit}\"")
 
 # --- clap-wrapper (VST3 / AUv2 / Standalone around our CLAP) -------------------------
 if (PLUGINCIRCUIT_BUILD_PLUGIN)
@@ -192,6 +199,7 @@ add_library(plugincircuit-core STATIC
 	src/core/Archive.cpp
 	src/core/Http.cpp
 	src/core/Invite.cpp
+	src/core/Support.cpp
 	src/core/Catalog.cpp
 	src/core/PackageCache.cpp
 	src/core/Settings.cpp
@@ -471,6 +479,9 @@ add_executable(plugincircuit-settings-test tests/settings_test.cpp src/plugin/St
 target_include_directories(plugincircuit-settings-test PRIVATE src)
 target_link_libraries(plugincircuit-settings-test PRIVATE plugincircuit-core)
 add_test(NAME settings COMMAND plugincircuit-settings-test)
+add_executable(plugincircuit-support-test tests/support_test.cpp)
+target_link_libraries(plugincircuit-support-test PRIVATE plugincircuit-core)
+add_test(NAME support COMMAND plugincircuit-support-test)
 # the package in-use lock (flock / LockFileEx): no WCLAP needed, so it runs on every platform
 add_executable(plugincircuit-package-cache-test tests/package_cache_test.cpp)
 target_include_directories(plugincircuit-package-cache-test PRIVATE src)

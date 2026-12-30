@@ -5,7 +5,7 @@ export type MockConfig = { apiBase: string; stores?: Record<string, unknown> }
 
 export function defaultStores(apiBase: string) {
   return {
-    app: { online: true, apiBase, error: "", access: "open", user: "", hasInvite: false },
+    app: { online: true, apiBase, error: "", access: "open", user: "", hasInvite: false, version: "0.1.0 (test)" },
     "plugin.errors": { errors: [] },
     plugin: { status: "empty", message: "", progress: 0, instrument: true, apiBase, plugin: null, missing: null, installed: [] },
     macros: {
@@ -56,6 +56,7 @@ export function installMockHost(cfg: { stores: Record<string, any>; schema?: unk
       setTimeout(() => w.plugincircuitReceive({ kind: "event", topic: "picker.token", data: { load: args.load, token: "", error: "", ...w.__picker } }), 0)
       return ok(true)
     }
+    if (name === "app.saveReport") return ok("<data>/reports/Plugin Circuit report.txt")
     if (name === "params.text") return ok("text")
     if (name === "settings.schema") return ok(cfg.schema ?? [])
     return ok(true)

@@ -3,6 +3,17 @@
 Ideas and known issues for the Plugin Circuit host plugin, roughly by priority within each section. Fixes we carry
 in upstream code are listed in `UPSTREAM.md`.
 
+## Closed beta
+
+[TESTERS.md](TESTERS.md) is the testers' guide, [INSTALLER.md](INSTALLER.md) how the package is made.
+
+- **webview-gui needs a licence** from its author before anybody gets a package (INSTALLER.md).
+- **Publishing sends no invite.** The Build view's upload is the breadboard repo's own (`Upload_mac.mm`): a closed store
+  answers 401. It needs the header, once testers may upload.
+- **The hardened runtime is untested where it counts.** `installer/check_jit.sh` needs a Mac with System Integrity
+  Protection on; the apps' windows, and a signed and notarized package, need a try by hand.
+- **The log has no messages of the bridge** (`BridgeLog.h`): they go to stderr until it has a log API.
+
 ## Hosted plugin GUIs
 
 - **GUI size from the plugin or the catalog, not guessed.** WCLAPs with only `clap.webview` declare no size: the bridge

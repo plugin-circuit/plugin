@@ -84,6 +84,14 @@ await page.click("#inviteRemove")
 await page.click("#inviteRemove")
 check((await asked("app.setInvite")).pop()?.invite === "", "Remove, after a second click", await asked("app.setInvite"))
 
+// a tester's report
+await page.click('.settings-tabs [data-tab="support"]')
+check((await page.textContent("#version")) === "Plugin Circuit 0.1.0 (test)", "the support page names the version", await page.textContent("#version"))
+await page.click("#saveReport")
+await page.waitForTimeout(50)
+check((await page.textContent("#reportNote")) === "Saved: Plugin Circuit report.txt", "and saves a report", await page.textContent("#reportNote"))
+await shot("support")
+
 console.log(failures ? `${failures} failure(s)` : "PASS: the invite")
 await browser.close()
 host.stop()

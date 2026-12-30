@@ -184,6 +184,12 @@ protected:
 	}
 
 	void openUrl(const std::string &url) override { g_app_info_launch_default_for_uri(url.c_str(), nullptr, nullptr); }
+	void showFile(const std::filesystem::path &file) override { // its folder
+		if (char *uri = g_filename_to_uri(file.parent_path().c_str(), nullptr, nullptr)) {
+			openUrl(uri);
+			g_free(uri);
+		}
+	}
 
 	void takeKeyboard() {
 		if (!parented()) return;

@@ -233,6 +233,9 @@ protected:
 	void openUrl(const std::string &url) override {
 		ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 	}
+	void showFile(const std::filesystem::path &file) override {
+		ShellExecuteW(nullptr, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+	}
 };
 
 LRESULT CALLBACK WindowClass::proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {

@@ -27,7 +27,9 @@ Protection.
 `installer/licences.py` collects the texts, and the build stops if one is missing. `installer/wasmtime_licences.py` lists
 Wasmtime's Rust crates; run it again for another version.
 
-- The window for hosted pages is the bridge's own code (`source/webview`, BSL-1.0). On Windows it contains Microsoft's WebView2
+- **webview-gui states no licence.** No package goes to others while it is in there: `licences.py` warns if the build's bridge
+  still has it. It goes when `WCLAP_BRIDGE_TAG` moves to the bridge's own web view:
+- The window for hosted pages is then the bridge's own code (`source/webview`, BSL-1.0). On Windows it contains Microsoft's WebView2
   loader (BSD-3-Clause), on Linux it uses the system's WebKitGTK (LGPL, linked dynamically).
 - The plugin is under AGPL-3.0, and so are Breadboard and tanh-net. Whoever gets the package has to be able to get the
   source of exactly this version, and may pass both on. `Licences/Read me.txt` names the commits.

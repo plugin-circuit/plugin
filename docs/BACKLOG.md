@@ -7,6 +7,9 @@ in upstream code are listed in `UPSTREAM.md`.
 
 [TESTERS.md](TESTERS.md) is the testers' guide, [INSTALLER.md](INSTALLER.md) how the package is made.
 
+- **webview-gui states no licence** (INSTALLER.md): no package goes out while it is in there. The bridge's own web view
+  replaces it, on the bridge's branch `own-webview`, but `WCLAP_BRIDGE_TAG` in `CMakeLists.txt` still names a commit with
+  webview-gui: push the branch and move the tag. This plugin needs the new one, too (page zoom on Windows).
 - **Publishing sends no invite.** The Build view's upload is the breadboard repo's own, so with a store that wants an
   invite the dialog says that uploads are closed (`Invite::uploads()`). It needs the header, once testers may upload.
 - **The hardened runtime is untested where it counts.** `installer/check_jit.sh` needs a Mac with System Integrity

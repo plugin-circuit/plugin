@@ -30,11 +30,8 @@ part("Breadboard (the Build view)", "AGPL-3.0; its custom interface scripts MIT-
 part("tanh-net", "AGPL-3.0 (the text is Plugin Circuit's)", "https://github.com/tanh-lab/tanh-lib, commit 5741527, and Plugin Circuit's patch")
 part("wclap-bridge", "BSL-1.0", web(bridge), bridge / "LICENSE.txt")
 part("wclap-cpp", "MIT", web(modules / "wclap-cpp"), modules / "wclap-cpp/LICENSE.txt")
-if licence := [f for f in (modules / "webview-gui").glob("LICEN*")]:
-    part("webview-gui", "see its text", web(modules / "webview-gui"), *licence)
-else:
-    print("WARNING: webview-gui has no licence: the plugins may not be passed on until its author gives one", file=sys.stderr)
-    part("webview-gui", "NONE STATED BY ITS AUTHOR", web(modules / "webview-gui"))
+if (webview2 := deps / "webview2-sdk-src").exists():  # Windows: the bridge's window for hosted pages
+    part("Microsoft WebView2 SDK", "BSD-3-Clause", "https://www.nuget.org/packages/Microsoft.Web.WebView2", webview2 / "LICENSE.txt")
 part("CHOC", "ISC", web(modules / "choc"), modules / "choc/LICENSE.md")
 part("CLAP", "MIT", web(modules / "clap"), modules / "clap/LICENSE")
 part("clap-wrapper", "MIT", web(deps / "clap-wrapper-src"), deps / "clap-wrapper-src/LICENSE")

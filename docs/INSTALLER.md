@@ -27,7 +27,8 @@ Protection.
 `installer/licences.py` collects the texts, and the build stops if one is missing. `installer/wasmtime_licences.py` lists
 Wasmtime's Rust crates; run it again for another version.
 
-- **webview-gui states no licence.** No package goes to others while it is in there. `licences.py` warns about it.
+- The window for hosted pages is the bridge's own code (`source/webview`, BSL-1.0). On Windows it contains Microsoft's WebView2
+  loader (BSD-3-Clause), on Linux it uses the system's WebKitGTK (LGPL, linked dynamically).
 - The plugin is under AGPL-3.0, and so are Breadboard and tanh-net. Whoever gets the package has to be able to get the
   source of exactly this version, and may pass both on. `Licences/Read me.txt` names the commits.
 - The VST 3 SDK (3.7.6, from clap-wrapper) is used under GPL-3.0, which goes with the AGPL. A closed-source edition would
@@ -42,8 +43,8 @@ What somebody needs to build the same package, all at the commits `Licences/Read
 - this repository at the package's commit, pushed: `CMakeLists.txt`, `cmake/` with its patches, `src/`, `host-ui/`,
   `resources/`, `third_party/tanh-net/`, `installer/`, `LICENSE`
 - [breadboard](https://github.com/plugin-circuit/breadboard) with `ui/bun.lock` and `ui/vendor/`
-- [wclap-bridge](https://github.com/plugin-circuit/wclap-bridge) (our fork) with its submodules: webview-gui (our fork),
-  wclap-cpp, clap, choc
+- [wclap-bridge](https://github.com/plugin-circuit/wclap-bridge) (our fork) with its submodules: wclap-cpp, clap,
+  choc
 - clap-wrapper and what it downloads: the VST 3 SDK, AudioUnitSDK, RtAudio, RtMidi
 - the Faust compiler: the npm package `@grame/faustwasm` and the sources of that version
 - Wasmtime comes as its project's release build; its licence asks for no source

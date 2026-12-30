@@ -42,6 +42,10 @@ public:
 		}
 		return false;
 	}
+	bool wait(std::chrono::milliseconds time) {
+		std::unique_lock<std::mutex> lock(mutex_);
+		return changed_.wait_for(lock, time, [this] { return ended_; });
+	}
 	void end() { // whoever does the work, as soon as it's done: nobody else has to come by for it
 		{
 			std::lock_guard<std::mutex> lock(mutex_);

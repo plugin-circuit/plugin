@@ -82,6 +82,7 @@ int main(int argc, char **argv) {
 	{
 		Log store, elsewhere;
 		std::atomic<bool> closed{true}, revoked{false};
+		std::atomic<double> refuseAfter{0};
 		SlowStore cdn; // another origin: the same host, another port
 		cdn.special = [&](const std::string &r) {
 			elsewhere.add(r);
@@ -93,8 +94,10 @@ int main(int argc, char **argv) {
 		sessions.store.special = [&](const std::string &r) -> std::string {
 			store.add(r);
 			if (r.starts_with("GET /v1/health")) return reply("200 OK", R"({"ok":true})");
-			if (closed && (revoked || r.find("\r\nAuthorization: Bearer " + kInvite + "\r\n") == std::string::npos))
+			if (closed && (revoked || r.find("\r\nAuthorization: Bearer " + kInvite + "\r\n") == std::string::npos)) {
+				std::this_thread::sleep_for(std::chrono::duration<double>(refuseAfter.load()));
 				return reply("401 Unauthorized", R"({"error":"no"})", "WWW-Authenticate: Bearer\r\n");
+			}
 			if (r.starts_with("GET /v1/session"))
 				return reply("200 OK", closed ? R"({"access":"invite","uploads":false,"user":{"username":"lena"}})" : R"({"access":"open","uploads":true,"user":null})");
 			if (r.starts_with("POST /v1/picker-token"))
@@ -123,6 +126,31 @@ int main(int argc, char **argv) {
 		auto *entry = loadClapEntry(argv[1]);
 		if (!entry || !entry->init(argv[1])) return 1;
 		factory = static_cast<const clap_plugin_factory *>(entry->get_factory(CLAP_PLUGIN_FACTORY_ID));
+		{ // a bounce waits for the plugin, and meanwhile the store refuses the invite: it goes on without the plugin at once
+			const auto state = Sessions::state(sessions.gain, kGainDb);
+			refuseAfter = 0.7;
+			Track track("fx"), other("fx");
+			for (auto *t : {&track, &other}) t->offline(true), t->start();
+			auto t = TestClock::now();
+			track.load(state);
+			CHECK(track.without(track.bounceOne()));
+			CHECK(secondsSince(t) > 0.6 && secondsSince(t) < 4, "refused after %.2f s", secondsSince(t));
+			CHECK(track.savedPlugin() == sessions.gain.id, "the session keeps it");
+			refuseAfter = 0;
+			t = TestClock::now(); // the DAW's main thread waits for the one that sets the state, saves and renders
+			std::thread([&] {
+				other.load(state);
+				CHECK(other.savedPlugin() == sessions.gain.id && other.without(other.block()));
+			}).join();
+			CHECK(secondsSince(t) < 4, "refused after %.2f s", secondsSince(t));
+			CHECK(other.savedPlugin() == sessions.gain.id);
+			// with a valid invite the next bounce has it
+			CHECK(Invite::set(kInvite).empty());
+			track.load(track.save());
+			CHECK(track.plays(track.bounceOne()), "loaded with a valid invite");
+			CHECK(Invite::set(kOther).empty());
+			sessions.slow(sessions.gain, 0); // not here any more
+		}
 		{ // its own copy of the core, as in a DAW: it has the file, not our state
 			const auto state = Sessions::state(sessions.gain, kGainDb);
 			Track track("fx");

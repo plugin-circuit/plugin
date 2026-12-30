@@ -4,6 +4,7 @@
 // Usage: plugincircuit-offline-render-test <PluginCircuit.clap> <folder with the test WCLAPs' archives>
 #include "OpenSession.h"
 #include "Track.h"
+#include "core/PackageCache.h"
 #include "plugin/LoadWait.h"
 
 #include <array>
@@ -271,6 +272,302 @@ void together(Sessions &sessions, const Case &c) { // the same package for sever
 	CHECK(one.plays(one.bounceOne()) && two.plays(two.bounceOne()), "%s, the same download twice", c.kind);
 }
 
+// A DAW that sets up and renders on a thread of its own while its main thread waits for that one, or saves
+void elsewhere(Sessions &sessions, const Case &c) {
+	sessions.cache(c.wclap);
+	const auto state = sessions.state(c.wclap, c.level);
+	for (const bool offline : {false, true}) {
+		Track track(c.kind);
+		int dry = 0;
+		const auto t = TestClock::now();
+		std::thread([&] {
+			track.load(state);
+			track.offline(offline);
+			track.start();
+			for (int i = 0; i < 50; ++i)
+				if (!track.plays(track.block())) ++dry;
+		}).join();
+		CHECK(dry == 0 && secondsSince(t) < 2, "%s: %d of 50 blocks without it, %.2f s", c.kind, dry, secondsSince(t));
+		CHECK(track.savedPlugin() == c.wclap.id, "%s: the main thread saves '%s'", c.kind, track.savedPlugin().c_str());
+	}
+	Track busy(c.kind);
+	busy.plugin->on_main_thread(busy.plugin); // so that the other thread counts on it
+	std::thread other([&] { busy.load(state); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(60));
+	const auto saved = busy.savedPlugin();
+	other.join();
+	CHECK(saved == c.wclap.id, "%s: saved while it was handed over: '%s'", c.kind, saved.c_str());
+}
+
+void cachedAfterVain(Sessions &sessions, const Case &c) { // a download that hangs doesn't keep a cached plugin out of the bounce
+	sessions.cache(c.wclap);
+	sessions.slow(sessions.latency, 1.5);
+	setEnv("PLUGINCIRCUIT_RENDER_WAIT_MS", "300");
+	{
+		Track hangs(c.kind), cached(c.kind);
+		hangs.load(sessions.state(sessions.latency, 0));
+		hangs.offline(true);
+		cached.offline(true);
+		cached.load(sessions.state(c.wclap, c.level));
+		cached.start();
+		CHECK(cached.plays(cached.bounceOne()), "%s, cached, after a wait in vain", c.kind);
+	}
+	setEnv("PLUGINCIRCUIT_RENDER_WAIT_MS", "");
+	{ // removing a track whose download is silent
+		sessions.slow(sessions.latency, 4);
+		auto silent = std::make_unique<Track>(c.kind);
+		silent->load(sessions.state(sessions.latency, 0));
+		std::this_thread::sleep_for(std::chrono::milliseconds(1700)); // the store has answered the download before by then
+		const auto t = TestClock::now();
+		silent.reset();
+		CHECK(secondsSince(t) < 1, "%s: removed after %.2f s", c.kind, secondsSince(t));
+	}
+	sessions.store.delay = 0;
+	std::this_thread::sleep_for(std::chrono::seconds(4));
+}
+
+// A module without a plugin that takes a while to compile
+TestWclap heavy() {
+	std::vector<uint8_t> m{0, 'a', 's', 'm', 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f}; // one type: i32 -> i32
+	const auto number = [](std::vector<uint8_t> &to, uint32_t n) {
+		do {
+			to.push_back(uint8_t((n & 0x7f) | (n > 0x7f ? 0x80 : 0)));
+			n >>= 7;
+		} while (n);
+	};
+	const auto section = [&](uint8_t id, const std::vector<uint8_t> &bytes) {
+		m.push_back(id);
+		number(m, uint32_t(bytes.size()));
+		m.insert(m.end(), bytes.begin(), bytes.end());
+	};
+	constexpr uint32_t kFunctions = 1000;
+	std::vector<uint8_t> functions, code;
+	number(functions, kFunctions);
+	number(code, kFunctions);
+	for (uint32_t f = 0; f < kFunctions; ++f) {
+		number(functions, 0);
+		std::vector<uint8_t> body{0, 0x20, 0};
+		for (uint32_t i = 0; i < 400; ++i) {
+			const std::vector<uint8_t> step{0x20, 0, 0x6c, 0x22, 0, 0x41, uint8_t((f + i) & 0x3f), 0x73}; // x = x * local; ^ constant
+			body.insert(body.end(), step.begin(), step.end());
+		}
+		body.push_back(0x0b);
+		number(code, uint32_t(body.size()));
+		code.insert(code.end(), body.begin(), body.end());
+	}
+	section(3, functions);
+	section(10, code);
+	TestWclap w;
+	w.id = "studio.plugincircuit.test.heavy";
+	w.sha256 = plugincircuit::sha256Hex(m.data(), m.size());
+	w.archive = std::move(m);
+	return w;
+}
+
+void compilingElsewhere(Sessions &sessions) { // one track's compile holds up only that track
+	const auto slow = heavy();
+	for (const auto *w : std::initializer_list<const TestWclap *>{&slow, &sessions.gain, &sessions.latency}) sessions.cache(*w);
+	Track plays("fx");
+	plays.load(sessions.state(sessions.gain, kGainDb));
+	setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "0");
+	auto compiles = std::make_unique<Track>("fx"), queues = std::make_unique<Track>("fx");
+	const auto t = TestClock::now();
+	compiles->load(sessions.state(slow, 0));
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	queues->load(sessions.state(sessions.latency, 0));
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	const auto began = TestClock::now();
+	queues.reset();
+	const double removed = secondsSince(began);
+	plays.load(plugincircuit::encodeState({}));
+	plays.plugin->on_main_thread(plays.plugin);
+	const double unloaded = secondsSince(began) - removed;
+	compiles.reset(); // waits for the compile
+	const double compiled = secondsSince(t);
+	setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
+	std::printf("a compile of %.2f s: %.3f s to remove a track that queues, %.3f s to unload a plugin\n", compiled, removed, unloaded);
+	CHECK(removed < 0.4 && unloaded < 0.4);
+}
+
+void suspended(Sessions &sessions) { // another process holds the download, and does nothing
+	sessions.slow(sessions.gain, 0);
+	setEnv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS", "300");
+	const auto downloads = plugincircuit::Paths::packages() / ".downloads";
+	plugincircuit::fs::create_directories(downloads);
+	{
+		const plugincircuit::PackageCache::Downloading other(sessions.gain.sha256, [] { return true; });
+		std::string error;
+		const auto t = TestClock::now();
+		const auto giveUp = [&](uint64_t, uint64_t) { return secondsSince(t) < 5; };
+		CHECK(!plugincircuit::Catalog::ensurePackage(sessions.gain.sha256, giveUp, error).empty(), "%s", error.c_str());
+	}
+	setEnv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS", "");
+	for (const auto &f : plugincircuit::fs::directory_iterator(downloads))
+		CHECK(f.path().filename().string().find(sessions.gain.sha256) != 0 || f.path().extension() == ".lock", "left over: %s", f.path().string().c_str());
+}
+
+void leftovers(Sessions &sessions) { // of downloads on one's own: a killed process's goes, one still being written stays
+	sessions.slow(sessions.gain, 0);
+	const auto downloads = plugincircuit::Paths::packages() / ".downloads";
+	const auto dead = sessions.gain.sha256 + ".part.1", alive = sessions.gain.sha256 + ".part.2";
+	{
+		const plugincircuit::PackageCache::Downloading writing(alive, [] { return false; });
+		CHECK(writing.held());
+		for (const auto &name : {dead, alive}) std::ofstream(downloads / name) << "x";
+		std::ofstream(downloads / (dead + ".lock"));
+		std::string error;
+		CHECK(!plugincircuit::Catalog::ensurePackage(sessions.gain.sha256, {}, error).empty(), "%s", error.c_str());
+		CHECK(!plugincircuit::fs::exists(downloads / dead) && !plugincircuit::fs::exists(downloads / (dead + ".lock")));
+		CHECK(plugincircuit::fs::exists(downloads / alive) && writing.held());
+	}
+	for (const auto *end : {"", ".lock"}) plugincircuit::fs::remove(downloads / (alive + end));
+}
+
+// The main thread's calls while another thread saves (its stream takes a while) or waits for a load
+void meanwhile(Sessions &sessions) {
+	for (const auto *w : {&sessions.gain, &sessions.latency}) sessions.cache(*w);
+	const auto gain = sessions.state(sessions.gain, kGainDb), late = sessions.state(sessions.latency, 0);
+	const auto whileSaving = [](Track &t, const std::function<void()> &then) {
+		std::atomic<bool> writing{false};
+		clap_ostream out{&writing, [](const clap_ostream *s, const void *, uint64_t n) -> int64_t {
+			                 *static_cast<std::atomic<bool> *>(s->ctx) = true;
+			                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			                 return int64_t(n);
+		                 }};
+		std::thread saver([&] { t.state->save(t.plugin, &out); });
+		while (!writing) std::this_thread::yield();
+		then();
+		saver.join();
+	};
+	{
+		Track track("fx");
+		track.load(late);
+		track.start();
+		whileSaving(track, [&] { CHECK(track.latency() == 128, "while another thread saves: %u", track.latency()); });
+	}
+	{ // a DAW that asks as soon as it's told, and no more
+		int stale = 0;
+		for (int i = 0; i < 60; ++i) {
+			Track track("fx");
+			track.load(gain);
+			track.start();
+			std::atomic<int> told{0};
+			track.onRestart = [&] { ++told; };
+			std::thread worker([&] { track.load(late); });
+			while (!told) std::this_thread::yield();
+			if (track.latency() != 128) ++stale;
+			worker.join();
+			track.onRestart = nullptr;
+		}
+		CHECK(stale == 0, "an old latency after the restart request: %d of 60", stale);
+	}
+	{ // a value that comes meanwhile isn't lost
+		std::string error;
+		auto mapped = *plugincircuit::decodeState(gain, error);
+		mapped.macros.macros[0].targets = {{0, -60, 0, false}}; // the gain in dB
+		mapped.macroValues[0] = (kGainDb + 60) / 60;
+		Track track("fx");
+		track.load(plugincircuit::encodeState(mapped));
+		track.start();
+		CHECK(track.plays(track.bounceOne()));
+		const auto *params = track.extension<clap_plugin_params>(CLAP_EXT_PARAMS);
+		whileSaving(track, [&] {
+			clap_event_param_value value{{sizeof(value), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, 0, nullptr, -1, -1, -1, -1, 0.25};
+			clap_input_events in{&value, [](const clap_input_events *) { return 1u; },
+			                     [](const clap_input_events *l, uint32_t) { return static_cast<const clap_event_header *>(l->ctx); }};
+			clap_output_events out{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
+			params->flush(track.plugin, &in, &out);
+		});
+		const auto b = track.bounceOne();
+		double now = -1;
+		params->get_value(track.plugin, 0, &now);
+		CHECK(near(float(now), 0.25f) && !near(b.first, kGained), "flushed while another thread saves: %f, plays %f", now, b.first);
+	}
+	{ // a DAW whose restart request waits for its main thread, which calls us
+		Track track("fx");
+		track.load(gain);
+		track.start();
+		std::atomic<bool> asked{false}, saved{false}, gaveUp{false};
+		track.onRestart = [&] {
+			asked = true;
+			for (const auto t = TestClock::now(); !saved && !gaveUp; std::this_thread::yield()) gaveUp = secondsSince(t) > 3;
+		};
+		std::thread worker([&] { track.load(late); });
+		while (!asked) std::this_thread::yield();
+		track.savedPlugin();
+		saved = true;
+		worker.join();
+		track.onRestart = nullptr;
+		CHECK(!gaveUp, "the main thread's save waits for the restart request");
+	}
+	{
+		sessions.slow(sessions.latency, kSlow);
+		Track track("fx");
+		track.offline(true);
+		std::thread worker([&] { track.load(late); });
+		std::this_thread::sleep_for(std::chrono::milliseconds(600));
+		const auto *params = track.extension<clap_plugin_params>(CLAP_EXT_PARAMS);
+		clap_param_info info;
+		char text[64];
+		const auto t = TestClock::now();
+		CHECK(params->get_info(track.plugin, 0, &info) && params->value_to_text(track.plugin, 0, 0.5, text, sizeof(text)));
+		CHECK(secondsSince(t) < 0.3, "a parameter's info and text took %.2f s", secondsSince(t));
+		worker.join();
+	}
+}
+
+// The DAW creates us on a thread that then ends; the system gives its id to another one
+void creators(Sessions &sessions) {
+	int dry = 0, same = 0;
+	for (int i = 0; i < 5; ++i) {
+		sessions.slow(sessions.gain, 0.7);
+		std::unique_ptr<Track> track;
+		std::thread::id creator;
+		std::thread([&] {
+			creator = std::this_thread::get_id();
+			track = std::make_unique<Track>("fx");
+		}).join();
+		CHECK(track->plugin->activate(track->plugin, 48000, 1, kFrames));
+		track->offline(true);
+		std::atomic<bool> go{false};
+		std::thread renderer([&] {
+			same += std::this_thread::get_id() == creator;
+			track->plugin->start_processing(track->plugin);
+			while (!go) std::this_thread::yield();
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			for (int k = 0; k < 20; ++k) dry += track->without(track->block());
+			track->plugin->stop_processing(track->plugin);
+		});
+		go = true;
+		track->load(sessions.state(sessions.gain, kGainDb));
+		renderer.join();
+		track->plugin->deactivate(track->plugin);
+	}
+	CHECK(dry == 0, "%d of 100 blocks without the plugin; %d of 5 renderers had the creator's id", dry, same);
+	std::fflush(stdout);
+#if defined(__APPLE__) // our editor is open (never shown): only the main thread may touch it, also if another one created us
+	sessions.cache(sessions.gain);
+	std::unique_ptr<Track> track;
+	std::atomic<int> step{0};
+	std::thread creator([&] {
+		track = std::make_unique<Track>("fx");
+		step = 1;
+		while (step < 2) std::this_thread::yield();
+		track->load(sessions.state(sessions.gain, kGainDb));
+		step = 3;
+	});
+	while (step < 1) std::this_thread::yield();
+	const auto *gui = track->extension<clap_plugin_gui>(CLAP_EXT_GUI);
+	CHECK(gui->create(track->plugin, CLAP_WINDOW_API_COCOA, false));
+	step = 2;
+	CHECK(track->pump(10, [&] { return step == 3; }), "the creator's state load returns");
+	creator.join();
+	track->plugin->on_main_thread(track->plugin);
+	CHECK(track->savedPlugin() == sessions.gain.id, "'%s'", track->savedPlugin().c_str());
+	gui->destroy(track->plugin);
+#endif
+}
+
 #if !defined(_WIN32)
 void processes(Sessions &sessions, const std::string &self) { // ... and in several DAWs
 	for (int round = 0; round < 3; ++round) {
@@ -338,23 +635,20 @@ void restarts() { // asked for on another thread at the moment we are ready agai
 
 void latency(Sessions &sessions) { // known when the DAW asks after activating, or announced
 	sessions.slow(sessions.latency, kSlow);
-	const auto of = [](Track &t) {
-		return static_cast<const clap_plugin_latency *>(t.plugin->get_extension(t.plugin, CLAP_EXT_LATENCY))->get(t.plugin);
-	};
 	const auto state = sessions.state(sessions.latency, 0);
 	Track track("fx");
 	track.load(state);
 	track.offline(true);
 	track.start();
-	CHECK(of(track) == 128 && track.restarts == 0, "downloaded: %u", of(track));
+	CHECK(track.latency() == 128 && track.restarts == 0, "downloaded: %u", track.latency());
 	Track cached("fx");
 	cached.load(state);
 	cached.start();
-	CHECK(of(cached) == 128 && cached.restarts == 0, "cached: %u", of(cached));
+	CHECK(cached.latency() == 128 && cached.restarts == 0, "cached: %u", cached.latency());
 	Track playing("fx");
 	playing.start();
 	playing.load(state);
-	CHECK(of(playing) == 128 && playing.restarts > 0, "while active: %u, %d restarts asked for", of(playing), playing.restarts.load());
+	CHECK(playing.latency() == 128 && playing.restarts > 0, "while active: %u, %d restarts asked for", playing.latency(), playing.restarts.load());
 }
 } // namespace
 
@@ -388,13 +682,21 @@ int main(int argc, char **argv) {
 			run("newest", newest);
 			run("hanging", hanging);
 			run("together", together);
+			run("elsewhere", elsewhere);
+			run("cached after vain", cachedAfterVain);
 		}
 #if !defined(_WIN32)
 		processes(sessions, argv[0]);
 #endif
 		swapping(sessions);
 		restarts();
+		compilingElsewhere(sessions);
+		suspended(sessions);
+		leftovers(sessions);
 		latency(sessions);
+		meanwhile(sessions);
+		std::fflush(stdout);
+		creators(sessions);
 		entry->deinit();
 	}
 	std::printf(failures ? "%d failure(s)\n" : "PASS\n", failures);

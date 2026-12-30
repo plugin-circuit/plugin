@@ -84,10 +84,23 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
   as real time), but its AUv2 doesn't know `kAudioUnitProperty_OfflineRender`. So in an AU, or in a VST3 DAW that
   doesn't announce the bounce, a plugin that must first be downloaded, or compiles for more than 5 s, is still missing
   if the bounce starts before it's there. The mode isn't forwarded to the hosted plugin, though the bridge could.
-  The same goes for an AU whose DAW sets the state on another thread while its main thread waits for that one: only the
-  main thread puts a plugin in, so it comes afterwards (the DAW is held up 5 s at most).
+  Some DAWs set a state and render on a thread of their own, against the formats' rules (reported for GarageBand and
+  some VST3 hosts on the JUCE forum, not seen by us). If their main thread doesn't take the state within 0.25 s, that
+  thread applies it itself; only with our window open does the plugin come later, and the errors list says so. Until
+  such a load is done, the DAW's main thread waits if it saves, activates or opens our window (parameter infos, values,
+  the latency and the tail don't wait).
+- **clap-wrapper isn't made for those DAWs either:** a state applied on another thread ends in its `param_rescan` and
+  `register_timer` there, which it calls main-thread functions, and its AUv2 `SaveState` and `RestoreState` race for a
+  member if two threads call them at once (ThreadSanitizer). A DAW whose `param_rescan`, `mark_dirty` or a timer call
+  blocks for its main thread, while that waits for us, would hang; `request_restart` and the latency are only sent once
+  nobody has to wait for us any more. For upstream.
 - **A compile can't be cancelled:** a state that replaces a plugin still compiling waits behind it, as the bridge
-  compiles one module at a time, and removing the track waits for its end.
+  compiles one module at a time, and removing the track that compiles waits for its end (others don't). Bearable for
+  the beta: of 164 packages compiled for the first time the median took 1.45 s, 6 more than 5 s, the worst 10.9 s, on
+  a busy M-series Mac. Likewise a store that accepts the request for a plugin's metadata and stays silent holds up
+  removing that track for up to 15 s; a silent download doesn't on macOS and Linux. On Windows it does for up to 600 s:
+  tanh-net's WinHTTP backend looks for `cancel()` only between calls that block that long. To be fixed in tanh-lib
+  (asynchronous WinHTTP, or closing the request from `cancel()`), as we only copy it, and tried on Windows.
 - Done: **a session saved while its plugin loads keeps it.** `state save` writes the state that was asked for, unchanged,
   from the moment the DAW hands it over until the plugin has it, and after a load that failed. A newer state (another
   plugin, none, or the one that still plays) drops the load that runs. Until a plugin picked in the store is there, the

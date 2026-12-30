@@ -23,6 +23,10 @@ static LoadWait openWait{"PLUGINCIRCUIT_OPEN_WAIT_MS", std::chrono::seconds(5)};
 // Our choice, for a bounce that hangs. A download may take longer: its 600 s are for a stalled one, on macOS an hour in all.
 static LoadWait renderWait{"PLUGINCIRCUIT_RENDER_WAIT_MS", std::chrono::minutes(10)};
 
+// How long another thread waits for the main one to take a state. Not at all while that is known not to come.
+static constexpr std::chrono::milliseconds kMainWait{250};
+static std::atomic<bool> mainThreadAway{false};
+
 // ---- descriptors ------------------------------------------------------------------------------
 static const char *const fxFeatures[] = {CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_UTILITY, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 static const char *const instFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
@@ -79,7 +83,9 @@ struct PluginGlue {
 		.get_preferred_api = [](const clap_plugin *, const char **api, bool *floating) { return Editor::preferredApi(api, floating); },
 		.create = [](const clap_plugin *p, const char *api, bool floating) {
 			auto *s = self(p);
+			PluginCircuitPlugin::DawCall call(*s);
 			if (s->editor_) return true;
+			s->editorThread_ = std::this_thread::get_id();
 			s->editor_ = std::make_unique<Editor>(*s);
 			if (!s->editor_->create()) { s->editor_.reset(); return false; }
 #if defined(__linux__) // the host's loop doesn't run the window's events: without a timer nothing would ever be drawn
@@ -92,6 +98,7 @@ struct PluginGlue {
 			return true;
 		},
 		.destroy = [](const clap_plugin *p) {
+			PluginCircuitPlugin::DawCall call(*self(p));
 			self(p)->stopEditorTimer();
 			self(p)->editor_.reset();
 			self(p)->gestures_.requestCloseUi(); // a drag can't end without its page
@@ -142,6 +149,7 @@ PluginCircuitPlugin::PluginCircuitPlugin(const clap_host *host, Kind kind)
 	missedIn_.list.ctx = &missedIn_;
 	innerOut_ = clap_output_events{.ctx = this, .try_push = &PluginCircuitPlugin::innerOutTryPush};
 	for (auto &v : macroValues_) v.store(0);
+	for (auto &v : missedMacros_) v.store(kNotMissed);
 	ownedMacros_ = std::make_unique<MacroMap>();
 	macros_.store(ownedMacros_.get());
 }
@@ -202,10 +210,11 @@ bool PluginCircuitPlugin::activate(double sampleRate, uint32_t minFrames, uint32
 	minFrames_ = minFrames;
 	maxFrames_ = maxFrames;
 	for (auto &channel : fade_) channel.assign(maxFrames, 0.0f);
-	if (isMainThread()) takeHandedState();
+	if (mayWork()) takeHandedState();
 	if (offline_.load(std::memory_order_relaxed)) waitForLoadToRender();
 	if (current_ && !current_->inner->activate(sampleRate, minFrames, maxFrames))
 		setStatus(Status::Error, "inner plugin failed to activate");
+	readLatency();
 	active_ = true;
 	workbench_.setAudio(true, sampleRate);
 	return true;
@@ -224,7 +233,7 @@ void PluginCircuitPlugin::deactivate() {
 	if (current_) current_->inner->deactivate();
 	active_ = false;
 	workbench_.setAudio(false, sampleRate_);
-	if (isMainThread()) housekeeping();
+	if (mayWork()) housekeeping();
 }
 
 bool PluginCircuitPlugin::startProcessing() {
@@ -335,6 +344,9 @@ void PluginCircuitPlugin::translateEvents(const clap_input_events *in, Slot *slo
 		}
 		missedIn_.clear();
 	}
+	if (missed_.exchange(false, std::memory_order_acquire))
+		for (uint32_t i = 0; i < kNumMacros; ++i)
+			if (const double v = missedMacros_[i].exchange(kNotMissed); v != kNotMissed) gestures_.dawMacro(slot ? map : nullptr, i, v, sink);
 	if (!in) return;
 	auto count = in->size(in);
 	for (uint32_t i = 0; i < count; ++i) {
@@ -471,7 +483,7 @@ const clap_event_transport *PluginCircuitPlugin::transportFor(const clap_process
 }
 
 clap_process_status PluginCircuitPlugin::process(const clap_process *p) {
-	if (holdRender_.load(std::memory_order_relaxed)) waitInProcess(); // never in real time
+	if (holdsRender_.load(std::memory_order_relaxed) != std::thread::id{}) waitInProcess(); // never in real time
 	const auto t0 = std::chrono::steady_clock::now(); // a user-space counter read: no syscall
 	const auto status = processBlock(p);
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -620,6 +632,7 @@ bool PluginCircuitPlugin::notePortsGet(uint32_t index, bool isInput, clap_note_p
 
 bool PluginCircuitPlugin::paramsGetInfo(uint32_t index, clap_param_info *info) const {
 	if (index >= kNumMacros) return false;
+	std::lock_guard<std::mutex> lock(macrosInUse_);
 	auto *map = macros_.load(std::memory_order_acquire);
 	*info = {};
 	info->id = index;
@@ -641,12 +654,17 @@ bool PluginCircuitPlugin::paramsGetValue(clap_id id, double *value) const {
 
 bool PluginCircuitPlugin::paramsValueToText(clap_id id, double value, char *display, uint32_t size) const {
 	if (id >= kNumMacros) return false;
-	auto *map = macros_.load(std::memory_order_acquire);
-	auto &m = map->macros[id];
-	if (m.targets.size() == 1 && current_) {
-		auto text = const_cast<PluginCircuitPlugin *>(this)->paramTextCached(m.targets[0].paramId, m.targets[0].map(value));
-		std::snprintf(display, size, "%s", text.c_str());
-		return true;
+	// The plugin formats it. While another thread loads one, the DAW gets the number; it asks again after the load's rescan.
+	if (std::unique_lock work(mainWork_, std::chrono::milliseconds(50)); work) {
+		const auto &targets = macros_.load(std::memory_order_acquire)->macros[id].targets;
+		const bool one = targets.size() == 1 && current_;
+		if (one) {
+			auto text = const_cast<PluginCircuitPlugin *>(this)->paramTextCached(targets[0].paramId, targets[0].map(value));
+			std::snprintf(display, size, "%s", text.c_str());
+		}
+		work.unlock();
+		if (!isMainThread()) host_->request_callback(host_); // as DawCall
+		if (one) return true;
 	}
 	std::snprintf(display, size, "%.0f %%", value * 100.0);
 	return true;
@@ -665,7 +683,18 @@ bool PluginCircuitPlugin::paramsTextToValue(clap_id id, const char *display, dou
 void PluginCircuitPlugin::paramsFlush(const clap_input_events *in, const clap_output_events *out) {
 	// Called when not processing ([active ? audio-thread : main-thread]); we hold no lock-free guarantees
 	// beyond the try-lock, which is fine here.
-	if (innerLock_.test_and_set(std::memory_order_acquire)) return;
+	std::unique_lock work(mainWork_, std::defer_lock);
+	// on the main thread it's one of the plugin's main-thread calls; clap-wrapper keeps process() waiting meanwhile
+	if ((isMainThread() && !work.try_lock()) || innerLock_.test_and_set(std::memory_order_acquire)) {
+		for (uint32_t i = 0, n = in ? in->size(in) : 0; i < n; ++i) {
+			auto *h = in->get(in, i);
+			if (h->space_id != CLAP_CORE_EVENT_SPACE_ID || h->type != CLAP_EVENT_PARAM_VALUE) continue;
+			auto *e = reinterpret_cast<const clap_event_param_value *>(h);
+			if (e->param_id < kNumMacros) missedMacros_[e->param_id] = std::clamp(e->value, 0.0, 1.0);
+		}
+		missed_.store(true, std::memory_order_release);
+		return;
+	}
 	outerOut_ = out;
 	auto *map = macros_.load(std::memory_order_acquire);
 	translateEvents(in, current_, map, true, false);
@@ -674,9 +703,22 @@ void PluginCircuitPlugin::paramsFlush(const clap_input_events *in, const clap_ou
 	unlockInner();
 }
 
-uint32_t PluginCircuitPlugin::latencyGet() const { return current_ ? current_->inner->latency() : 0; }
+void PluginCircuitPlugin::WorkMutex::unlock() {
+	bool latency = false, restart = false;
+	if (depth_ == 1) {
+		latency = plugin_.latencyChanged_.exchange(false);
+		if (latency) plugin_.readLatency();
+		restart = std::exchange(plugin_.askRestart_, false);
+	}
+	--depth_;
+	mutex_.unlock();
+	if (latency) plugin_.latencyMayHaveChanged();
+	if (restart) plugin_.host_->request_restart(plugin_.host_);
+}
 
 void PluginCircuitPlugin::onTimer(clap_id timerId) {
+	std::unique_lock work(mainWork_, std::try_to_lock);
+	if (!work) return; // it comes again
 	if (timerId == housekeepingTimer_) {
 		housekeeping();
 		return;
@@ -765,8 +807,11 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 	}
 	dropHandedState(); // an older one
 	if (isMainThread()) {
-		applyState(std::move(*state));
-		return true;
+		std::lock_guard work(mainWork_);
+		if (mayWork()) {
+			applyState(std::move(*state));
+			return true;
+		}
 	}
 	const auto handed = std::make_shared<HandedState>();
 	handed->state = std::move(*state);
@@ -775,7 +820,12 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 		handedState_ = handed;
 	}
 	host_->request_callback(host_);
-	handed->applied.wait(openWait); // in vain if the main thread waits for us: then it follows as soon as that runs again
+	if (handed->applied.wait(mainThreadAway ? std::chrono::milliseconds(0) : kMainWait)) return true;
+	DawCall call(*this); // if the main thread has taken it meanwhile, this waits until it's done
+	if (handed->applied.ended()) return true;
+	mainThreadAway = true; // it waits for this thread, or clap-wrapper's VST3 is inactive and never asks it
+	if (mayWork()) takeHandedState();
+	else reportError("load", "The DAW set a state on another thread while its main thread was busy: the plugin follows when that is free");
 	return true;
 }
 
@@ -831,10 +881,9 @@ void PluginCircuitPlugin::applyState(HostState newest) {
 	job.patchSource = state->patch.source;
 	job.patchName = state->patch.name;
 	job.state = job.saveAs = std::make_shared<const HostState>(std::move(*state));
-	const bool here = job.patch || !Catalog::cachedPackage(job.sha256).empty(); // nothing to download
 	startLoad(std::move(job));
 	if (offline_.load(std::memory_order_relaxed)) waitForLoadToRender();
-	else if (here) waitForLoad(openWait);
+	else if (load_ && load_->here) waitForLoad(openWait);
 }
 
 void PluginCircuitPlugin::applyHostState(InnerPlugin &inner, const HostState &s, bool tellDaw) {
@@ -911,6 +960,7 @@ void PluginCircuitPlugin::startLoad(LoadJob job) {
 	setStatus(job.patch ? Status::Compiling : Status::Fetching, job.patch ? job.patchName : job.pluginId);
 	downloadProgress_ = 0;
 	load_ = std::make_unique<Load>();
+	load_->here = job.patch || !Catalog::cachedPackage(job.sha256).empty();
 	load_->job = std::move(job);
 	load_->thread = std::thread([this, &load = *load_] {
 		runLoad(load);
@@ -944,38 +994,48 @@ bool PluginCircuitPlugin::waitForLoad(LoadWait &limit) {
 
 void PluginCircuitPlugin::waitForLoadToRender() {
 	std::lock_guard work(mainWork_);
-	takeHandedState();
+	if (mayWork()) takeHandedState();
 	if (!load_ || finishing_) return;
-	holdRender_.store(true, std::memory_order_release);
-	if (!waitForLoad(renderWait) && load_ && !load_->reportedLate) {
+	holdsRender_.store(std::this_thread::get_id(), std::memory_order_release);
+	const auto finished = [&] { // the second: others may have waited in vain for a download, which this one doesn't need
+		return mayWork() && (waitForLoad(renderWait) || (load_ && load_->here && waitForLoad(openWait)));
+	};
+	if (!finished() && load_ && !load_->reportedLate) {
 		load_->reportedLate = true;
 		reportError("load", "The DAW rendered without the plugin: it took too long to load");
 	}
-	holdRender_.store(false, std::memory_order_release);
+	holdsRender_.store({}, std::memory_order_release);
 }
 
-// Only while the main thread is in waitForLoadToRender(), so somebody does finish the load
-void PluginCircuitPlugin::waitInProcess() {
-	if (isMainThread()) return;
-	while (holdRender_.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+// Only while another thread is in waitForLoadToRender(), so somebody does finish the load
+void PluginCircuitPlugin::waitInProcess() const {
+	for (std::thread::id id; (id = holdsRender_.load(std::memory_order_acquire)) != std::thread::id{} && id != std::this_thread::get_id();)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }
 
 bool PluginCircuitPlugin::renderSet(clap_plugin_render_mode mode) {
+	DawCall call(*this);
 	if (mode != CLAP_RENDER_REALTIME && mode != CLAP_RENDER_OFFLINE) return false;
 	offline_.store(mode == CLAP_RENDER_OFFLINE, std::memory_order_relaxed);
 	if (mode == CLAP_RENDER_OFFLINE) waitForLoadToRender();
 	return true;
 }
 
+// The bridge compiles one module at a time. Waiting for that here lets a dropped load leave the queue at once.
+static std::unique_lock<std::timed_mutex> compileTurn(const std::atomic<bool> &dropped) {
+	static std::timed_mutex compiling;
+	std::unique_lock<std::timed_mutex> turn(compiling, std::defer_lock);
+	while (!dropped && !turn.try_lock_for(std::chrono::milliseconds(20))) {}
+	return turn;
+}
+
 void PluginCircuitPlugin::runLoad(Load &load) {
 	auto *result = &load.job;
-	// The bridge compiles one module at a time. Waiting for that here lets a dropped load leave the queue.
-	static std::mutex compiling;
 	std::string error;
 	CatalogPlugin meta;
 	if (result->patch) {
 		meta.name = result->patchName;
-		std::lock_guard<std::mutex> turn(compiling);
+		const auto turn = compileTurn(load.dropped);
 		if (load.dropped) return;
 		result->module = WclapLibrary::openModule(*result->patch, error);
 		result->error = error;
@@ -1037,7 +1097,7 @@ void PluginCircuitPlugin::runLoad(Load &load) {
 			PackageCache::markUsed(meta.sha256);
 			Catalog::writeMeta(meta.sha256, meta);
 			loaderStatus(load, Status::Compiling, meta.name);
-			std::lock_guard<std::mutex> turn(compiling);
+			const auto turn = compileTurn(load.dropped);
 			if (load.dropped) return;
 			result->module = WclapLibrary::open(utf8(dir), utf8(Paths::pluginData(meta.packageId.empty() ? meta.id : meta.packageId)), error);
 			if (!result->module) result->error = error;
@@ -1075,11 +1135,13 @@ InnerHostCallbacks PluginCircuitPlugin::makeInnerCallbacks() {
 	cb.paramsRequestFlush = [this] { if (hostParams_) hostParams_->request_flush(host_); };
 	cb.stateMarkDirty = [this] { markDirty(); };
 	cb.latencyChanged = [this] {
-		if (!finishing_) latencyMayHaveChanged(); // finishLoad() says so itself
+		if (finishing_) return; // finishLoad() says so itself
+		latencyChanged_ = true;
+		if (std::unique_lock work(mainWork_, std::try_to_lock); !work) host_->request_callback(host_); // else its unlock says so
 	};
 	cb.tailChanged = [this] { tailDirty_.store(true, std::memory_order_relaxed); }; // [audio-thread]: handled after its process
 	cb.guiRequestResize = [this](uint32_t w, uint32_t h) {
-		if (!isMainThread()) { // [thread-safe]: hand it to the main thread; the editor may be closing right now
+		if (!isEditorThread()) { // [thread-safe]: hand it to the main thread; the editor may be closing right now
 			pendingInnerResize.store((uint64_t(w) << 32) | h, std::memory_order_release);
 			return true;
 		}
@@ -1131,7 +1193,7 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	if (!inner && job->patch) return failPatch(error);
 	if (!inner) return loadFailed(*job, false);
 	const ParamTable *before = job->patch && !job->state && patchLoaded() ? paramTable() : nullptr;
-	const uint32_t latencyBefore = latencyGet();
+	const uint32_t latencyBefore = latency_;
 	if (before) keepValues(*before, *inner);
 	if (active_ && !inner->activate(sampleRate_, minFrames_, maxFrames_)) {
 		job->error = job->patch ? "The patch couldn't start" : "activate failed";
@@ -1172,7 +1234,7 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	swapIn(std::move(slot));
 	setStatus(Status::Ready, job->meta.name);
 	if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
-	if (hostLatency_ && active_ && !(before && latencyGet() == latencyBefore)) latencyMayHaveChanged();
+	if (hostLatency_ && active_ && !(before && latency_ == latencyBefore)) latencyChanged_ = true;
 	markDirty();
 }
 
@@ -1203,13 +1265,14 @@ void PluginCircuitPlugin::swapIn(std::unique_ptr<Slot> slot) {
 	missingState_.reset();
 	lockInner();
 	current_ = slot.get();
+	readLatency();
 	if (!processing_ && audioStarted_ == old && old && old->started) { // nobody will stop it on the audio thread
 		old->inner->stopProcessing();
 		old->started = false;
 		audioStarted_ = nullptr;
 	}
 	unlockInner();
-	holdRender_.store(false, std::memory_order_release); // before anything the DAW may stop its render thread for
+	holdsRender_.store({}, std::memory_order_release); // before anything the DAW may stop its render thread for
 	if (owned_) retiredSlots_.push_back(std::move(owned_));
 	owned_ = std::move(slot);
 	if (editor_) editor_->innerDidChange();
@@ -1240,7 +1303,9 @@ std::string PluginCircuitPlugin::changeInstance(const choc::value::ValueView &ch
 void PluginCircuitPlugin::housekeeping() {
 	std::unique_lock work(mainWork_, std::try_to_lock);
 	if (!work) return; // a DawCall on another thread, which asks for onMainThread() again
+	if (isMainThread()) mainThreadAway = false;
 	takeHandedState();
+	if (missed_ && !processing_ && hostParams_) hostParams_->request_flush(host_);
 	Settings::poll(); // another process changed settings.json
 	Invite::poll();
 	// errors: the bridge's diagnostics since the last look, and the module's own (sticky: reported once)
@@ -1263,14 +1328,14 @@ void PluginCircuitPlugin::housekeeping() {
 		restart_.hold(); // the DAW may stop its render thread for it, which may be waiting for the load
 		finishLoad(std::make_unique<LoadJob>(std::move(load->job)));
 		finishing_ = false;
-		if (restart_.release()) host_->request_restart(host_);
+		if (restart_.release()) askRestart_ = true;
 	}
 	std::erase_if(droppedLoads_, [](auto &load) {
 		if (!load->done.ended()) return false;
 		load->thread.join();
 		return true;
 	});
-	if (loadOnInvite_ && !load_ && Invite::allowed()) {
+	if (loadOnInvite_ && !load_ && !finishing_ && Invite::allowed()) {
 		loadOnInvite_ = false;
 		if (!current_ && missingState_) uiLoad(missingState_->pluginId, missingState_->packageSha256);
 	}
@@ -1301,6 +1366,7 @@ void PluginCircuitPlugin::housekeeping() {
 		if (audioIdle || epoch > it->first + 1) it = retiredTables_.erase(it);
 		else ++it;
 	}
+	std::lock_guard<std::mutex> lock(macrosInUse_);
 	for (auto it = retiredMacros_.begin(); it != retiredMacros_.end();) {
 		if (audioIdle || epoch > it->first + 1) it = retiredMacros_.erase(it);
 		else ++it;
@@ -1354,6 +1420,7 @@ void PluginCircuitPlugin::dropCurrent() {
 		audioStarted_ = nullptr;
 	}
 	unlockInner();
+	if (latency_.exchange(0) && hostLatency_ && active_) latencyChanged_ = true;
 	if (owned_) retiredSlots_.push_back(std::move(owned_));
 	publishMacros(MacroMap{});
 	for (auto &v : macroValues_) v.store(0);

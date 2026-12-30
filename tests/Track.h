@@ -73,6 +73,8 @@ struct Track {
 		CHECK(state->save(plugin, &out));
 		return bytes;
 	}
+	template <typename T> const T *extension(const char *id) const { return static_cast<const T *>(plugin->get_extension(plugin, id)); }
+	uint32_t latency() const { return extension<clap_plugin_latency>(CLAP_EXT_LATENCY)->get(plugin); }
 	std::string savedPlugin() {
 		std::string error;
 		const auto s = plugincircuit::decodeState(save(), error);

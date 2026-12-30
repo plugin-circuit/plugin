@@ -12,9 +12,12 @@
 //    The newest state or patch wins: it calls dropLoad() first, whatever it needs itself (a load, the plugin that is
 //    there, none). A dropped load's result is never used; droppedLoads_ keeps it until its thread has ended.
 //    A session saved while it runs holds LoadJob::saveAs, and missingState_ after it failed: what was asked for, unchanged.
-//  - Only the main thread applies states, swaps, frees plugins and touches the editor. clap-wrapper's AU passes on
-//    calls from other threads: a state is handed over (handedState_) and waited for; saving and (de)activating hold
-//    `mainWork_` (DawCall), which keeps the main thread's own work away.
+//  - The main thread applies states, swaps, frees plugins and alone touches the editor. But some DAWs set up and render
+//    on a thread of their own, against CLAP's rules (reported for GarageBand and VST3 hosts; clap-wrapper passes it on).
+//    So `mainWork_` guards `current_` and all this against such calls (DawCall), and a state from another thread is
+//    handed to the main one (handedState_). If that doesn't come within kMainWait, as it waits for that thread itself,
+//    the calling thread does the work, unless an editor is open on another one (mayWork()). What the DAW asks for often
+//    doesn't wait for that work: latency_, tailSamples_, macroValues_, macros_ (macrosInUse_).
 //  - A bounce must not start without the plugin. A session's state waits for its load when nothing has to be downloaded
 //    (openWait: a module that isn't in the compile cache can take minutes). In offline mode (clap.render) every
 //    main-thread call that can meet a running load finishes it (renderWait), as the main thread may be blocked while
@@ -110,11 +113,21 @@ public:
 	// A WCLAP's request_resize from a non-main thread, handed to the editor's main-thread tick: (w << 32 | h), 0 = none.
 	// Kept here, not in the Editor, which the main thread may destroy meanwhile.
 	std::atomic<uint64_t> pendingInnerResize{0};
+	// On macOS there is only one. Elsewhere it's the one that created us; if that has ended, another may have its id.
 	bool isMainThread() const {
 #if defined(__APPLE__)
-		if (pthread_main_np()) return true; // also if the DAW created us on another one
-#endif
+		return pthread_main_np();
+#else
 		return std::this_thread::get_id() == mainThreadId_;
+#endif
+	}
+	// The only one that may touch our window: on Windows and Linux whichever opened it, and that lives as long.
+	bool isEditorThread() const {
+#if defined(__APPLE__)
+		return pthread_main_np();
+#else
+		return std::this_thread::get_id() == editorThread_.load();
+#endif
 	}
 	double sampleRate() const { return sampleRate_; }
 	InnerPlugin *innerForGui(); // main thread: the current inner plugin, or nullptr
@@ -159,12 +172,29 @@ private:
 		Awaited done;
 		std::thread thread;
 		bool reportedLate = false;        // main thread
+		bool here = false;                // main thread: nothing has to be downloaded
 	};
 	struct HandedState {
 		HostState state;
 		Awaited applied;
 	};
-	// Around the DAW's calls that an AU may get on any thread. The main thread doesn't wait for one: it comes again.
+	// Recursive. Its last unlock tells the DAW of a new latency or a needed restart: the DAW may answer by calling us on
+	// another thread, which would wait for this one.
+	class WorkMutex {
+	public:
+		explicit WorkMutex(PluginCircuitPlugin &p) : plugin_(p) {}
+		void lock() { mutex_.lock(), ++depth_; }
+		bool try_lock() { return mutex_.try_lock() && ++depth_; }
+		bool try_lock_for(std::chrono::milliseconds time) { return mutex_.try_lock_for(time) && ++depth_; }
+		void unlock();
+
+	private:
+		PluginCircuitPlugin &plugin_;
+		std::recursive_timed_mutex mutex_;
+		int depth_ = 0;
+	};
+	// Around the DAW's calls that may come on any thread. The main thread's own work (housekeeping) doesn't wait for one:
+	// it comes again.
 	struct DawCall {
 		explicit DawCall(PluginCircuitPlugin &p) : plugin(p) { plugin.mainWork_.lock(); }
 		~DawCall() {
@@ -205,13 +235,15 @@ private:
 	void paramsFlush(const clap_input_events *in, const clap_output_events *out);
 	bool stateSave(const clap_ostream *stream);
 	bool stateLoad(const clap_istream *stream);
-	uint32_t latencyGet() const;
+	uint32_t latencyGet() const { return latency_.load(); }
 	bool renderSet(clap_plugin_render_mode mode);
 	void onTimer(clap_id timerId);
 	void stopEditorTimer();
 
 	// internals
 	void applyState(HostState newest);  // main thread
+	bool mayWork() const { return !editor_ || isEditorThread(); } // under mainWork_
+	void readLatency() { latency_ = current_ ? current_->inner->latency() : 0; } // under mainWork_
 	void takeHandedState();             // main thread: applies what another one left
 	void dropHandedState();
 	void startLoad(LoadJob job);        // main thread: instead of a running one; a plugin picked by hand doesn't replace it
@@ -220,7 +252,7 @@ private:
 	void loaderStatus(const Load &load, Status s, const std::string &message); // the loader thread: unless it's dropped
 	bool waitForLoad(LoadWait &limit);  // main thread: finishes what loads; false if it still does
 	void waitForLoadToRender();         // main thread, offline mode
-	void waitInProcess();               // the thread that renders, offline mode
+	void waitInProcess() const;         // the thread that renders, offline mode
 	void latencyMayHaveChanged();
 	void finishLoad(std::unique_ptr<LoadJob> job);
 	void swapIn(std::unique_ptr<Slot> slot);
@@ -272,6 +304,10 @@ private:
 	const clap_host_log *hostLog_ = nullptr;
 	clap_id housekeepingTimer_ = CLAP_INVALID_ID, editorTimer_ = CLAP_INVALID_ID;
 
+	// The WCLAP's latency, read when it may have changed. latencyChanged_: read it again and tell the DAW (WorkMutex).
+	std::atomic<uint32_t> latency_{0};
+	std::atomic<bool> latencyChanged_{false};
+
 	// audio config
 	bool active_ = false;
 	std::atomic<bool> processing_{false};
@@ -316,6 +352,11 @@ private:
 	std::atomic<MacroMap *> macros_{nullptr};
 	std::unique_ptr<MacroMap> ownedMacros_;
 	std::vector<std::pair<uint64_t, std::unique_ptr<MacroMap>>> retiredMacros_;
+	mutable std::mutex macrosInUse_; // held to read macros_ on any other thread than the audio thread, and to free old ones
+	// The DAW's values from a flush that couldn't be applied; the next block or flush does. missed_: there are some.
+	static constexpr double kNotMissed = -1; // values are normalized
+	std::array<std::atomic<double>, kNumMacros> missedMacros_{};
+	std::atomic<bool> missed_{false};
 	std::vector<std::pair<uint64_t, std::unique_ptr<ParamTable>>> retiredTables_;
 
 	// ---- parameters (docs/MESSAGING.md: the table is the single source of truth) ----
@@ -455,10 +496,11 @@ private:
 	std::shared_ptr<HandedState> handedState_;        // under handedMutex_: the newest state, from another thread
 	std::atomic<bool> finishing_{false};  // inside finishLoad(), whose calls to the DAW may come back to us
 	HeldCall restart_;                    // clap_host.request_restart, held back meanwhile
-	std::recursive_mutex mainWork_;       // the main thread's work, or a DawCall
+	bool askRestart_ = false;             // under mainWork_: clap_host.request_restart, when that is free
+	mutable WorkMutex mainWork_{*this};   // the main thread's work, or a DawCall
 	std::atomic<bool> offline_{false};    // clap.render: the DAW isn't playing in real time
-	bool loadOnInvite_ = false;           // main thread: missingState_ only waits for a valid invite
-	std::atomic<bool> holdRender_{false}; // offline: process() waits, as the main thread is finishing a load
+	bool loadOnInvite_ = false;           // under mainWork_: missingState_ only waits for a valid invite
+	std::atomic<std::thread::id> holdsRender_{}; // offline: process() waits, as this thread is finishing a load
 	std::atomic<int> status_{(int)Status::Empty};
 	std::atomic<double> downloadProgress_{0};
 	std::mutex statusMutex_;
@@ -466,6 +508,7 @@ private:
 	std::atomic<uint64_t> stateVersion_{1}; // bumps when the plugin store (and others stamped with it) may have changed
 
 	std::unique_ptr<Editor> editor_;
+	std::atomic<std::thread::id> editorThread_{std::this_thread::get_id()}; // created the last one
 	friend class Editor;
 	friend struct PluginGlue;
 };

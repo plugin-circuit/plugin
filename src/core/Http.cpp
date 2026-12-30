@@ -4,6 +4,11 @@
 
 #include <tanh/net/HttpClient.h>
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 namespace plugincircuit {
 
 static HttpResult convert(const thl::net::HttpResult &r) {
@@ -41,9 +46,39 @@ HttpResult httpPostString(const std::string &url, const std::string &json, long 
 	});
 }
 
+// HttpClient only asks its progress callback when data arrives. This asks meanwhile, so a silent server can't hold us.
+class Watch {
+public:
+	Watch(thl::net::HttpClient &client, const HttpProgress &progress) {
+		if (progress) thread_ = std::thread([this, &client, &progress] {
+			std::unique_lock<std::mutex> lock(mutex_);
+			while (!changed_.wait_for(lock, std::chrono::milliseconds(50), [this] { return over_; }))
+				if (!progress(got, total)) client.cancel();
+		});
+	}
+	~Watch() {
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			over_ = true;
+		}
+		changed_.notify_all();
+		if (thread_.joinable()) thread_.join();
+	}
+	std::atomic<uint64_t> got{0}, total{0};
+
+private:
+	std::mutex mutex_;
+	std::condition_variable changed_;
+	bool over_ = false;
+	std::thread thread_;
+};
+
 HttpResult httpDownload(const std::string &url, const fs::path &destination, const HttpProgress &progress, long timeoutSeconds) {
 	return withInvite(url, timeoutSeconds, true, [&](thl::net::HttpClient &client, std::string &) {
+		Watch watch(client, progress);
 		return client.get_to_file(url, destination, [&](const thl::net::HttpProgress &p) {
+			watch.got = p.m_downloaded;
+			watch.total = p.m_total;
 			return progress ? progress(p.m_downloaded, p.m_total) : true;
 		});
 	});

@@ -21,8 +21,7 @@ bool globalInitDone = false;
 } // namespace
 
 WclapModule::~WclapModule() {
-	std::lock_guard<std::mutex> lock(libraryMutex);
-	if (handle_) wclap_close(handle_);
+	if (handle_) wclap_close(handle_); // without libraryMutex: another module may be compiling, and this is the main thread
 	// never wclap_global_deinit(): other instances in the same process may open modules later
 }
 

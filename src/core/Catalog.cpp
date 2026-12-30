@@ -5,6 +5,8 @@
 
 #include <choc/text/choc_JSON.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <random>
 
@@ -136,20 +138,54 @@ fs::path Catalog::ensurePackage(const std::string &sha256, const HttpProgress &p
 	std::error_code ec;
 	auto partial = Paths::packages() / ".downloads" / (sha256 + ".part");
 	fs::create_directories(partial.parent_path(), ec);
-	const PackageCache::Downloading turn(sha256, [&] { return !progress || progress(0, 0); });
-	if (turn.gaveUp()) {
+	using Clock = std::chrono::steady_clock;
+	const char *ms = std::getenv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS"); // tests set it
+	const auto patience = std::chrono::milliseconds(ms ? std::atoi(ms) : 30000);
+	auto since = Clock::now();
+	uintmax_t size = 0;
+	bool cancelled = false;
+	const PackageCache::Downloading turn(sha256, [&] {
+		cancelled = progress && !progress(0, 0);
+		std::error_code none;
+		if (const auto now = fs::file_size(partial, none); now != size) size = now, since = Clock::now();
+		return !cancelled && Clock::now() - since < patience;
+	});
+	if (cancelled) {
 		error = "cancelled";
 		return {};
 	}
 	if (auto cached = cachedPackage(sha256); !cached.empty()) return cached; // somebody else had it downloaded
+	const auto once = [] { return false; };
+	std::optional<PackageCache::Downloading> own;
+	if (turn.gaveUp()) { // whoever downloads it hangs, or is suspended: on our own
+		std::string name;
+		for (int i = 0; i < 3 && !(own && own->held()); ++i) { // another process may just have taken it for a leftover
+			name = sha256 + ".part." + randomSuffix();
+			own.emplace(name, once);
+		}
+		partial.replace_filename(name);
+	} else { // such files of a process that was killed: nobody holds their lock any more
+		std::vector<std::string> left;
+		for (auto &f : fs::directory_iterator(partial.parent_path(), ec))
+			if (auto name = utf8(f.path().filename()); name.rfind(sha256 + ".part.", 0) == 0) left.push_back(std::move(name));
+		for (auto &name : left) {
+			if (name.ends_with(".lock")) name.resize(name.size() - 5);
+			PackageCache::Downloading old(name, once);
+			if (!old.held()) continue;
+			fs::remove(partial.parent_path() / name, ec);
+			old.removeFile();
+		}
+	}
 	auto res = httpDownload(Paths::apiBase() + "/v1/bundles/" + sha256, partial, progress, 600);
 	if (!res.ok()) {
 		error = explain(res, "download");
+		if (own) fs::remove(partial, ec), own->removeFile();
 		return {};
 	}
 	auto actual = sha256HexOfFile(partial);
 	if (actual != sha256) {
 		fs::remove(partial, ec); // corrupt or stale partial: start over next time
+		if (own) own->removeFile();
 		error = "sha256 mismatch: expected " + sha256 + ", got " + actual;
 		return {};
 	}
@@ -158,6 +194,7 @@ fs::path Catalog::ensurePackage(const std::string &sha256, const HttpProgress &p
 	f.close();
 	auto dir = installVerified(bytes, sha256, error);
 	fs::remove(partial, ec);
+	if (own) own->removeFile();
 	return dir;
 }
 

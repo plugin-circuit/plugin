@@ -9,6 +9,7 @@
 #	define WIN32_LEAN_AND_MEAN
 #	include <winsock2.h>
 #	include <ws2tcpip.h>
+#	undef near // windows.h defines it to nothing
 #	pragma comment(lib, "ws2_32.lib")
 #else
 #	include <arpa/inet.h>

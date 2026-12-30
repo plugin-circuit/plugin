@@ -21,6 +21,7 @@ std::string base, code, name; // the store they belong to, the invite, its user
 fs::file_time_type seen{};
 std::chrono::steady_clock::time_point lastPoll{};
 std::atomic<Invite::Access> current{Invite::Access::Unknown};
+std::atomic<bool> uploadsClosed{false}; // the store says so
 std::atomic<uint64_t> versionCounter{1};
 
 void become(Invite::Access a, std::string user = {}) {
@@ -74,6 +75,11 @@ uint64_t Invite::version() { return versionCounter.load(); }
 std::string Invite::user() {
 	std::lock_guard lock(mutex);
 	return name;
+}
+
+bool Invite::uploads() {
+	const auto a = access();
+	return a == Access::Unknown || (a == Access::Open && !uploadsClosed);
 }
 
 bool Invite::entered() {
@@ -157,17 +163,21 @@ void Invite::check() {
 	const auto answer = httpGetString(url, 10);
 	auto now = Access::Unknown;
 	std::string who;
+	bool closed = false;
 	if (answer.status == 404) now = Access::Open; // a store from before invites
 	if (answer.ok()) try {
 			const auto v = choc::json::parse(answer.text());
 			now = v.hasObjectMember("access") && v["access"].getWithDefault<std::string>("") == "invite" ? Access::Valid : Access::Open;
+			closed = v.hasObjectMember("uploads") && !v["uploads"].getWithDefault<bool>(true);
 			if (now == Access::Valid && v.hasObjectMember("user") && v["user"].isObject()) who = v["user"]["username"].getWithDefault<std::string>("");
 		} catch (...) {
 			return; // not the store's answer
 		}
 	if (now == Access::Unknown) return; // answered() knows, or it can't be reached
 	std::lock_guard lock(mutex);
-	if (url.starts_with(base + "/") && token == code) become(now, who);
+	if (!url.starts_with(base + "/") || token != code) return; // it has changed meanwhile
+	if (uploadsClosed.exchange(closed) != closed) ++versionCounter;
+	become(now, who);
 }
 
 std::string Invite::whyDenied() {

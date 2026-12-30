@@ -291,6 +291,7 @@ void EditorCore::registerApi() {
 		                  v.addMember("access", std::string(access[size_t(Invite::access())]));
 		                  v.addMember("user", Invite::user());
 		                  v.addMember("hasInvite", Invite::entered());
+		                  v.addMember("uploads", Invite::uploads());
 		                  v.addMember("version", support::version());
 		                  return v;
 	                  },

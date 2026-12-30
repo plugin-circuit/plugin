@@ -292,6 +292,7 @@ private:
 	// the Build view, main thread
 	PatchState patch_;            // source, name and module: what was compiled last and loaded
 	std::string patchError_;
+	std::string uploadRefused_;   // why, for the page's next poll
 	uint64_t patchRevision_ = 1;  // the DAW loaded a state: the page shows its code
 	breadboard::PageWindow *buildWindow_ = nullptr;
 	breadboard::Workbench workbench_; // publishing and agents

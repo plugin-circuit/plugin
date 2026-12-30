@@ -25,6 +25,9 @@ public:
 	static bool denied() { return access() == Access::Needed || access() == Access::Rejected; }
 	static bool allowed() { return access() == Access::Valid || access() == Access::Open; }
 	static std::string user(); // whose invite it is, while it's valid
+	// Whether the Build view can publish: not to a store that wants an invite, as its upload (the breadboard repo's)
+	// sends none, nor where uploads are closed. True until the store has been asked.
+	static bool uploads();
 	static bool entered();
 	static uint64_t version(); // changes when any of these does
 

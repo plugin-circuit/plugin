@@ -85,6 +85,7 @@ function subscribeStores() {
     state.app = v;
     if (v.online === false && was !== false) log("catalog unreachable:", v.error);
     renderInvite();
+    renderPublishing();
     if (state.view === "browse") ensurePicker(); // came online: the picker; went offline: the installed list
     else document.body.classList.toggle("offline", v.online === false);
   });
@@ -604,6 +605,26 @@ function updateParams() {
 $("paramFilter").addEventListener("input", () => renderParams());
 
 // ---- offline list
+// Publishing in the Build view: that page (the breadboard repo's, one origin with ours) doesn't know a store that takes no
+// uploads, so its dialog gets a sentence instead of the upload.
+function renderPublishing() {
+  const dialog = $("builder").contentDocument && $("builder").contentDocument.getElementById("publish");
+  const upload = dialog && dialog.querySelector('[data-publish="upload"]');
+  if (!upload || !state.app) return;
+  const closed = state.app.uploads === false;
+  const about = [["#publish-api", "p"], ['[name="user"]', ".fields"], ['[name="rights"]', "label"]].map(([what, whole]) => dialog.querySelector(what)?.closest(whole));
+  for (const el of [upload, ...about]) if (el) el.style.display = closed ? "none" : "";
+  let note = dialog.querySelector("#uploads-closed");
+  if (!note) {
+    note = dialog.ownerDocument.createElement("p");
+    note.id = "uploads-closed";
+    note.textContent = "Uploading is closed during the beta. You can save your plugin as a file.";
+    (about[0] || upload).before(note);
+  }
+  note.hidden = !closed;
+}
+$("builder").addEventListener("load", renderPublishing);
+
 function renderInstalled() {
   const list = (state.snap && state.snap.installed) || [];
   const local = /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(apiBase() + "/");

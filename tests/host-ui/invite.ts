@@ -84,6 +84,20 @@ await page.click("#inviteRemove")
 await page.click("#inviteRemove")
 check((await asked("app.setInvite")).pop()?.invite === "", "Remove, after a second click", await asked("app.setInvite"))
 
+// the Build view, with the parts of the breadboard repo's dialog that matter
+await page.route("**/build/index.html", (route: any) => route.fulfill({ contentType: "text/html", body: `<dialog id="publish" open>
+  <p id="about">Everyone who can open <span id="publish-api"></span> can load it.</p><div class="fields"><input name="user"></div>
+  <label><input type="checkbox" name="rights"> Mine</label><button data-publish="export">Save as file</button><button data-publish="upload">Upload</button></dialog>` }))
+await app({ access: "valid", uploads: false, hasInvite: true })
+await page.evaluate(() => (window as any).setView("build"))
+const build = page.frameLocator("#builder")
+await build.locator("#uploads-closed").waitFor()
+const uploadParts = async () => Promise.all(['[data-publish="upload"]', "#about", '[name="user"]', '[name="rights"]'].map((s) => build.locator(s).isVisible()))
+check((await uploadParts()).every((v) => !v) && (await build.locator('[data-publish="export"]').isVisible()), "uploads closed: a sentence instead, and Save as file", await uploadParts())
+await app({ access: "open", uploads: true })
+check((await uploadParts()).every(Boolean) && !(await build.locator("#uploads-closed").isVisible()), "open: the upload is there", await uploadParts())
+await page.evaluate(() => (window as any).setView("settings"))
+
 // a tester's report
 await page.click('.settings-tabs [data-tab="support"]')
 check((await page.textContent("#version")) === "Plugin Circuit 0.1.0 (test)", "the support page names the version", await page.textContent("#version"))

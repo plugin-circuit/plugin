@@ -5,7 +5,7 @@ export type MockConfig = { apiBase: string; stores?: Record<string, unknown> }
 
 export function defaultStores(apiBase: string) {
   return {
-    app: { online: true, apiBase, error: "", access: "open", user: "", hasInvite: false, version: "0.1.0 (test)" },
+    app: { online: true, apiBase, error: "", access: "open", user: "", hasInvite: false, uploads: true, version: "0.1.0 (test)" },
     "plugin.errors": { errors: [] },
     plugin: { status: "empty", message: "", progress: 0, instrument: true, apiBase, plugin: null, missing: null, installed: [] },
     macros: {

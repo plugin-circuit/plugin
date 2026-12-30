@@ -138,6 +138,7 @@ int main(int argc, char **argv) {
 		CHECK(Invite::set(kInvite).empty());
 		CatalogHealth::checkNow();
 		CHECK(waitFor([] { return Invite::access() == Access::Valid; }) && Invite::user() == "lena");
+		CHECK(!Invite::uploads(), "the Build view's upload sends no invite");
 		{ // the metadata and the bundle come with it
 			Track track("fx");
 			track.load(Sessions::state(sessions.gain, kGainDb));
@@ -172,6 +173,7 @@ int main(int argc, char **argv) {
 		CHECK(Invite::set("").empty());
 		CatalogHealth::checkNow();
 		CHECK(waitFor([] { return Invite::access() == Access::Open; }), "a store without invites");
+		CHECK(Invite::uploads());
 		const auto open = CatalogHealth::askPickerToken();
 		CHECK(waitFor([&] { return (token = CatalogHealth::takePickerToken(open)).has_value(); }) && token->token.empty() && token->error.empty());
 		CatalogHealth::want(false);

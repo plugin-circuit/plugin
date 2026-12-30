@@ -1,5 +1,6 @@
 // The Build view: its page (the breadboard repo's ui/) edits Faust and compiles it to a WCLAP. A patch then is the loaded
 // plugin like any other: macros, automation, the Params view. This answers the page's requests (its src/host.ts).
+#include "core/Invite.h"
 #include "core/Util.h"
 #include "plugin/PluginCircuitPlugin.h"
 
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace plugincircuit {
 
@@ -116,6 +118,7 @@ Value PluginCircuitPlugin::pollBuild(const ValueView &args) {
 	out.addMember("values", choc::value::createArray(count, [&](uint32_t i) { return table->value(controls[i]); }));
 	out.addMember("texts", choc::value::createArray(count, [&](uint32_t i) { return paramTextCached(table->info(controls[i]).id, table->value(controls[i])); }));
 	workbench_.addTo(out);
+	if (!uploadRefused_.empty()) out.setMember("published", choc::value::createObject({}, "error", std::exchange(uploadRefused_, {})));
 	if (uint64_t(args["revision"].getWithDefault<int64_t>(0)) != patchRevision_) {
 		out.addMember("source", patch_.draft);
 		out.addMember("interface", describeInterface());
@@ -135,6 +138,10 @@ Value PluginCircuitPlugin::buildRequest(const std::string &command, const ValueV
 	auto text = [&](const char *name) { return args[name].getWithDefault<std::string>(""); };
 	auto number = [&](const char *name) { return args[name].getWithDefault<double>(0); };
 	if (command == "poll") return pollBuild(args);
+	if (command == "upload" && !Invite::uploads()) { // the page hides it, unless the store said so just now
+		uploadRefused_ = "Uploading is closed during the beta. Save your plugin as a file instead.";
+		return {};
+	}
 	if (workbench_.request(command, args)) return {};
 	if (command == "hello") {
 		if (buildWindow_) workbench_.open(buildWindow_);

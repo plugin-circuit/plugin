@@ -65,12 +65,18 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
 - Done: **a bounce right after opening a session contains the plugin.** `state load` waits for a package that is in the
   cache (5 s at most: from the compile cache it takes about 0.1 s, but a module compiled for the first time can take
   minutes), and only downloads go on in the background. Once the DAW says it renders offline (`clap.render`), the main
-  thread finishes a running load, a download too (10 minutes at most), before the render starts. Tests:
+  thread finishes a running load, a download too (10 minutes at most), before the render starts. After a wait in vain
+  nobody else in the process waits until that load has ended (`src/plugin/LoadWait.h`), so a compile that hangs holds
+  the DAW up once, not once for each track. The newest state always wins, whatever still loads. Tests:
   `offline-render`, `offline-render-vst3`, `offline-render-au`.
 - **Still open for bounces:** clap-wrapper v0.12.1 passes the offline mode on for VST3 (`kOffline`; `kPrefetch` counts
   as real time), but its AUv2 doesn't know `kAudioUnitProperty_OfflineRender`. So in an AU, or in a VST3 DAW that
   doesn't announce the bounce, a plugin that must first be downloaded, or compiles for more than 5 s, is still missing
   if the bounce starts before it's there. The mode isn't forwarded to the hosted plugin, though the bridge could.
+  The same goes for an AU whose DAW sets the state on another thread while its main thread waits for that one: only the
+  main thread puts a plugin in, so it comes afterwards (the DAW is held up 5 s at most).
+- **A compile can't be cancelled:** a state that replaces a plugin still compiling waits behind it, as the bridge
+  compiles one module at a time, and removing the track waits for its end.
 - **Saving while a plugin is still loading loses it:** `state save` then writes a session without a plugin (seen with a
   download that wasn't finished). It should write the state that is being loaded.
 - **Data outside the session.** The session holds the plugin's full `clap.state` (plus a parameter snapshot), but not

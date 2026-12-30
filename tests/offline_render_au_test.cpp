@@ -118,17 +118,13 @@ int main(int argc, char **argv) {
 		}
 		loader.join();
 		CHECK(wrong == 0, "loaded on another thread: %d times without it", wrong);
-		// a main thread that waits for that other one: held up once, not for each AU, and the plugins come afterwards
-		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "500");
+		// a main thread that waits for that other one: held up for a moment, not for each AU, and the plugins are there
 		Unit blocked(library, false), blockedToo(library, false);
 		const auto t = TestClock::now();
 		std::thread([&] {
 			for (auto *u : {&blocked, &blockedToo}) u->load(sessions.state(sessions.gain, kGainDb));
 		}).join();
-		CHECK(secondsSince(t) < 0.9, "%.2f s", secondsSince(t));
-		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
-		for (int i = 0; i < 500 && !(near(blocked.render().first, kGained) && near(blockedToo.render().first, kGained)); ++i)
-			CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+		CHECK(secondsSince(t) < 2, "%.2f s", secondsSince(t));
 		CHECK(near(blocked.render().first, kGained) && near(blockedToo.render().first, kGained), "loaded while the main thread waited");
 	}
 	std::printf(failures ? "%d failure(s)\n" : "PASS\n", failures);

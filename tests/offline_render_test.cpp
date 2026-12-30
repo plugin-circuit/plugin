@@ -3,6 +3,7 @@
 // rendering. In real time nothing waits.
 // Usage: plugincircuit-offline-render-test <PluginCircuit.clap> <folder with the test WCLAPs' archives>
 #include "OpenSession.h"
+#include "core/PackageCache.h"
 #include "plugin/LoadWait.h"
 
 #include <clap/clap.h>
@@ -399,6 +400,140 @@ void together(Sessions &sessions, const Case &c) { // the same package for sever
 	CHECK(one.plays(one.bounceOne()) && two.plays(two.bounceOne()), "%s, the same download twice", c.kind);
 }
 
+// A DAW that sets up and renders on a thread of its own while its main thread waits for that one, or saves
+void elsewhere(Sessions &sessions, const Case &c) {
+	sessions.cache(c.wclap);
+	const auto state = sessions.state(c.wclap, c.level);
+	for (const bool offline : {false, true}) {
+		Track track(c.kind);
+		int dry = 0;
+		const auto t = TestClock::now();
+		std::thread([&] {
+			track.load(state);
+			track.offline(offline);
+			track.start();
+			for (int i = 0; i < 50; ++i)
+				if (!track.plays(track.block())) ++dry;
+		}).join();
+		CHECK(dry == 0 && secondsSince(t) < 2, "%s: %d of 50 blocks without it, %.2f s", c.kind, dry, secondsSince(t));
+		CHECK(track.savedPlugin() == c.wclap.id, "%s: the main thread saves '%s'", c.kind, track.savedPlugin().c_str());
+	}
+	Track busy(c.kind);
+	busy.plugin->on_main_thread(busy.plugin); // so that the other thread counts on it
+	std::thread other([&] { busy.load(state); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(60));
+	const auto saved = busy.savedPlugin();
+	other.join();
+	CHECK(saved == c.wclap.id, "%s: saved while it was handed over: '%s'", c.kind, saved.c_str());
+}
+
+void cachedAfterVain(Sessions &sessions, const Case &c) { // a download that hangs doesn't keep a cached plugin out of the bounce
+	sessions.cache(c.wclap);
+	sessions.slow(sessions.latency, 1.5);
+	setEnv("PLUGINCIRCUIT_RENDER_WAIT_MS", "300");
+	{
+		Track hangs(c.kind), cached(c.kind);
+		hangs.load(sessions.state(sessions.latency, 0));
+		hangs.offline(true);
+		cached.offline(true);
+		cached.load(sessions.state(c.wclap, c.level));
+		cached.start();
+		CHECK(cached.plays(cached.bounceOne()), "%s, cached, after a wait in vain", c.kind);
+	}
+	setEnv("PLUGINCIRCUIT_RENDER_WAIT_MS", "");
+	{ // removing a track whose download is silent
+		sessions.slow(sessions.latency, 4);
+		auto silent = std::make_unique<Track>(c.kind);
+		silent->load(sessions.state(sessions.latency, 0));
+		std::this_thread::sleep_for(std::chrono::milliseconds(1700)); // the store has answered the download before by then
+		const auto t = TestClock::now();
+		silent.reset();
+		CHECK(secondsSince(t) < 1, "%s: removed after %.2f s", c.kind, secondsSince(t));
+	}
+	sessions.store.delay = 0;
+	std::this_thread::sleep_for(std::chrono::seconds(4));
+}
+
+// A module without a plugin that takes a while to compile
+TestWclap heavy() {
+	std::vector<uint8_t> m{0, 'a', 's', 'm', 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f}; // one type: i32 -> i32
+	const auto number = [](std::vector<uint8_t> &to, uint32_t n) {
+		do {
+			to.push_back(uint8_t((n & 0x7f) | (n > 0x7f ? 0x80 : 0)));
+			n >>= 7;
+		} while (n);
+	};
+	const auto section = [&](uint8_t id, const std::vector<uint8_t> &bytes) {
+		m.push_back(id);
+		number(m, uint32_t(bytes.size()));
+		m.insert(m.end(), bytes.begin(), bytes.end());
+	};
+	constexpr uint32_t kFunctions = 1000;
+	std::vector<uint8_t> functions, code;
+	number(functions, kFunctions);
+	number(code, kFunctions);
+	for (uint32_t f = 0; f < kFunctions; ++f) {
+		number(functions, 0);
+		std::vector<uint8_t> body{0, 0x20, 0};
+		for (uint32_t i = 0; i < 400; ++i) {
+			const std::vector<uint8_t> step{0x20, 0, 0x6c, 0x22, 0, 0x41, uint8_t((f + i) & 0x3f), 0x73}; // x = x * local; ^ constant
+			body.insert(body.end(), step.begin(), step.end());
+		}
+		body.push_back(0x0b);
+		number(code, uint32_t(body.size()));
+		code.insert(code.end(), body.begin(), body.end());
+	}
+	section(3, functions);
+	section(10, code);
+	TestWclap w;
+	w.id = "studio.plugincircuit.test.heavy";
+	w.sha256 = plugincircuit::sha256Hex(m.data(), m.size());
+	w.archive = std::move(m);
+	return w;
+}
+
+void compilingElsewhere(Sessions &sessions) { // one track's compile holds up only that track
+	const auto slow = heavy();
+	for (const auto *w : std::initializer_list<const TestWclap *>{&slow, &sessions.gain, &sessions.latency}) sessions.cache(*w);
+	Track plays("fx");
+	plays.load(sessions.state(sessions.gain, kGainDb));
+	setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "0");
+	auto compiles = std::make_unique<Track>("fx"), queues = std::make_unique<Track>("fx");
+	const auto t = TestClock::now();
+	compiles->load(sessions.state(slow, 0));
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	queues->load(sessions.state(sessions.latency, 0));
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	const auto began = TestClock::now();
+	queues.reset();
+	const double removed = secondsSince(began);
+	plays.load(plugincircuit::encodeState({}));
+	plays.plugin->on_main_thread(plays.plugin);
+	const double unloaded = secondsSince(began) - removed;
+	compiles.reset(); // waits for the compile
+	const double compiled = secondsSince(t);
+	setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
+	std::printf("a compile of %.2f s: %.3f s to remove a track that queues, %.3f s to unload a plugin\n", compiled, removed, unloaded);
+	CHECK(removed < 0.4 && unloaded < 0.4);
+}
+
+void suspended(Sessions &sessions) { // another process holds the download, and does nothing
+	sessions.slow(sessions.gain, 0);
+	setEnv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS", "300");
+	const auto downloads = plugincircuit::Paths::packages() / ".downloads";
+	plugincircuit::fs::create_directories(downloads);
+	{
+		const plugincircuit::PackageCache::Downloading other(sessions.gain.sha256, [] { return true; });
+		std::string error;
+		const auto t = TestClock::now();
+		const auto giveUp = [&](uint64_t, uint64_t) { return secondsSince(t) < 5; };
+		CHECK(!plugincircuit::Catalog::ensurePackage(sessions.gain.sha256, giveUp, error).empty(), "%s", error.c_str());
+	}
+	setEnv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS", "");
+	for (const auto &f : plugincircuit::fs::directory_iterator(downloads))
+		CHECK(f.path().filename().string().find(sessions.gain.sha256) != 0 || f.path().extension() == ".lock", "left over: %s", f.path().string().c_str());
+}
+
 #if !defined(_WIN32)
 void processes(Sessions &sessions, const std::string &self) { // ... and in several DAWs
 	for (int round = 0; round < 3; ++round) {
@@ -516,12 +651,16 @@ int main(int argc, char **argv) {
 			run("newest", newest);
 			run("hanging", hanging);
 			run("together", together);
+			run("elsewhere", elsewhere);
+			run("cached after vain", cachedAfterVain);
 		}
 #if !defined(_WIN32)
 		processes(sessions, argv[0]);
 #endif
 		swapping(sessions);
 		restarts();
+		compilingElsewhere(sessions);
+		suspended(sessions);
 		latency(sessions);
 		entry->deinit();
 	}

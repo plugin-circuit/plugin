@@ -58,3 +58,15 @@ if [ -n "$data" ]; then
 	done
 fi
 echo "Plugin Circuit is removed."
+# what the installer didn't put there: a DAW would go on using it
+others=()
+for path in "$HOME/Library/Audio/Plug-Ins/CLAP/PluginCircuit.clap" "$HOME/Library/Audio/Plug-Ins/VST3/PluginCircuit.vst3" \
+	"$HOME/Library/Audio/Plug-Ins/Components/PluginCircuit.component" \
+	"$root/Applications/PluginCircuit.app" "$root/Applications/PluginCircuit FX.app" \
+	"$HOME/Applications/PluginCircuit.app" "$HOME/Applications/PluginCircuit FX.app"; do
+	if [ -e "$path" ]; then others+=("$path"); fi
+done
+if [ ${#others[@]} -gt 0 ]; then
+	echo "Other copies are still there. This doesn't delete them: move them to the Trash if you don't need them."
+	printf '  %s\n' "${others[@]}"
+fi

@@ -15,7 +15,8 @@ Plugin Circuit is a plugin that loads other plugins from an online store into yo
 3. Start the DAW. If it doesn't list Plugin Circuit, let it scan for plugins again.
 
 There are three plugins: **Plugin Circuit Synth** for instrument tracks, **Plugin Circuit FX** for audio and **Plugin
-Circuit MIDI** for note effects. A new version is installed over the old one.
+Circuit MIDI** for note effects. A new version is installed over the old one. Copies in your own plug-in folders
+(`~/Library/Audio/Plug-Ins`) stay: Settings > Support says if there are any, as your DAW may use those instead.
 
 ## Enter your invite
 
@@ -26,6 +27,12 @@ sent to our store only.
 If it says "Your invite isn't valid": check for typos, then ask us for a new one. After many wrong tries the store makes
 you wait 15 minutes. Plugins you have downloaded and your projects work without the store, without internet and without
 a valid invite.
+
+## If a plugin stops
+
+A plugin that stops doesn't take your DAW along. Your session keeps the settings it last saved, and **Retry** loads the
+plugin with them. If it stops again, **Default settings** starts it without them; the session keeps the old ones until
+you change something in the window. Turning a knob in the DAW alone doesn't count.
 
 ## Known limits
 
@@ -39,8 +46,8 @@ a valid invite.
 ## Something is wrong?
 
 Settings > Support > **Save report** makes a text file and shows it in the Finder. It has the versions of Plugin Circuit,
-macOS and your DAW, your settings, the names of your downloaded plugins and recent messages. It leaves out your invite and
-file paths. Nothing is ever sent by itself: read the file, then send it to the person who invited you, and add
+macOS and your DAW, your settings, the names of your downloaded plugins and recent messages. It leaves out your invite,
+file paths, mail addresses and the computer's network name. Nothing is ever sent by itself: read the file, then send it to the person who invited you, and add
 
 - what you did, what you expected and what happened
 - the name of the plugin and of your DAW

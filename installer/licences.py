@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""licences.py <build folder> <out folder>: the licence texts of everything in the plugins and what they are for.
+"""licences.py <build folder> <out folder> [--own-tests-with-unlicensed-webview-gui]: the licence texts of everything in the plugins and what they are for.
 A part whose licence file isn't where it was stops the build: look what changed, don't leave it out."""
 import json, pathlib, re, shutil, subprocess, sys
 
 repo = pathlib.Path(__file__).resolve().parent.parent
+own_tests = "--own-tests-with-unlicensed-webview-gui"
 build, out = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2])
 deps, cpm = build / "_deps", build / "cpm"
 bridge, modules = deps / "wclap-bridge-src", deps / "wclap-bridge-src/modules"
@@ -30,11 +31,18 @@ part("Breadboard (the Build view)", "AGPL-3.0; its custom interface scripts MIT-
 part("tanh-net", "AGPL-3.0 (the text is Plugin Circuit's)", "https://github.com/tanh-lab/tanh-lib, commit 5741527, and Plugin Circuit's patch")
 part("wclap-bridge", "BSL-1.0", web(bridge), bridge / "LICENSE.txt")
 part("wclap-cpp", "MIT", web(modules / "wclap-cpp"), modules / "wclap-cpp/LICENSE.txt")
-if licence := [f for f in (modules / "webview-gui").glob("LICEN*")]:
-    part("webview-gui", "see its text", web(modules / "webview-gui"), *licence)
-else:
-    print("WARNING: webview-gui has no licence: the plugins may not be passed on until its author gives one", file=sys.stderr)
-    part("webview-gui", "NONE STATED BY ITS AUTHOR", web(modules / "webview-gui"))
+if (webview := modules / "webview-gui").is_dir() and any(webview.iterdir()):  # a bridge from before its own web view
+    if licence := list(webview.glob("LICEN*")):
+        part("webview-gui", "see its text", web(webview), *licence)
+    elif own_tests not in sys.argv[3:]:
+        sys.exit("webview-gui is in this build and has no licence: nobody may get the package. Move WCLAP_BRIDGE_TAG to a bridge with "
+                 f"its own web view, or give {own_tests} for one that stays on this Mac")
+    else:
+        print("WARNING: with webview-gui, which has no licence: this package may not be passed on", file=sys.stderr)
+        part("webview-gui", "NONE STATED BY ITS AUTHOR", web(webview))
+if (webview2 := deps / "webview2-sdk-src").exists():  # Windows: the bridge's window for hosted pages
+    part("Microsoft WebView2 SDK", "BSD-3-Clause", "https://www.nuget.org/packages/Microsoft.Web.WebView2", webview2 / "LICENSE.txt",
+         webview2 / "NOTICE.txt")
 part("CHOC", "ISC", web(modules / "choc"), modules / "choc/LICENSE.md")
 part("CLAP", "MIT", web(modules / "clap"), modules / "clap/LICENSE")
 part("clap-wrapper", "MIT", web(deps / "clap-wrapper-src"), deps / "clap-wrapper-src/LICENSE")

@@ -5,7 +5,7 @@ export type MockConfig = { apiBase: string; stores?: Record<string, unknown> }
 
 export function defaultStores(apiBase: string) {
   return {
-    app: { online: true, apiBase, error: "" },
+    app: { online: true, apiBase, error: "", access: "open", user: "", hasInvite: false },
     "plugin.errors": { errors: [] },
     plugin: { status: "empty", message: "", progress: 0, instrument: true, apiBase, plugin: null, missing: null, installed: [] },
     macros: {
@@ -51,6 +51,10 @@ export function installMockHost(cfg: { stores: Record<string, any>; schema?: unk
       const version = versions[args.store] || 0
       setTimeout(() => w.__patch(args.store, stores[args.store]), 0) // the change follows as a patch
       return ok({ version })
+    }
+    if (name === "app.pickerToken") {
+      setTimeout(() => w.plugincircuitReceive({ kind: "event", topic: "picker.token", data: { load: args.load, token: "", error: "", ...w.__picker } }), 0)
+      return ok(true)
     }
     if (name === "params.text") return ok("text")
     if (name === "settings.schema") return ok(cfg.schema ?? [])

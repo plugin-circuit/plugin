@@ -139,6 +139,22 @@
         <p class="hint" id="cacheNote">Plugins in use can't be deleted. A deleted plugin is downloaded again when a session needs it.</p>
       </section>
 
+      <section class="setting-group" data-tab="invite" role="tabpanel">
+        <div class="group-head">
+          <div>
+            <div class="group-title">Invite</div>
+            <div class="hint" id="inviteStatus"></div>
+          </div>
+          <div class="group-actions"><button id="inviteRemove" hidden>Remove</button></div>
+        </div>
+        <form class="invite" data-invite>
+          <input spellcheck="false" autocomplete="off" autocapitalize="characters" placeholder="PC-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Invite">
+          <button class="primary" type="submit">Save</button>
+        </form>
+        <p class="invite-note" role="status"></p>
+        <p class="hint">The invite opens the store in every Plugin Circuit on this computer. Plugins you downloaded work without it.</p>
+      </section>
+
       <section class="setting-group" data-tab="advanced" role="tabpanel">
         <div class="group-head">
           <div><div class="group-title">Advanced</div></div>
@@ -151,6 +167,7 @@
         <button role="tab" data-tab="performance">Performance</button>
         <button role="tab" data-tab="cache">Cache</button>
         <button role="tab" data-tab="advanced">Advanced</button>
+        <button role="tab" data-tab="invite">Invite</button>
       </nav>
     </div>
   </section>
@@ -166,8 +183,20 @@
       <span class="chip">Offline</span>
       <div class="empty-title">Catalog unreachable</div>
       <p id="offlineText">Plugins you already downloaded still work.</p>
-      <div class="installed" id="installed"></div>
+      <div class="installed"></div>
       <button id="retryCatalog">Try again</button>
+    </div>
+    <div class="offline" id="closed">
+      <span class="chip">Closed beta</span>
+      <div class="empty-title" id="closedTitle">Enter your invite</div>
+      <p id="closedText"></p>
+      <form class="invite" data-invite>
+        <input spellcheck="false" autocomplete="off" autocapitalize="characters" placeholder="PC-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" aria-label="Invite">
+        <button class="primary" type="submit">Continue</button>
+      </form>
+      <p class="invite-note" role="status"></p>
+      <div class="installed-head">Already downloaded</div>
+      <div class="installed"></div>
     </div>
   </section>
 
@@ -191,6 +220,7 @@
       </details>
       <div class="row">
         <button class="primary cta" id="retryLoad">Retry <span class="arrow" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg></span></button>
+        <button class="primary" id="enterInvite" data-goto="browse">Enter invite</button>
         <button data-goto="browse">Choose another</button>
       </div>
     </div>

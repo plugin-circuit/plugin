@@ -109,7 +109,7 @@ button.icon:hover { background: var(--c-raised); color: var(--c-text); }
 button.icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 button.icon.small { width: 26px; height: 26px; }
 body:not(.has-plugin) #unload, body:not(.has-plugin) #openCatalog { display: none; }
-body:not([data-view="browse"]) #refreshCatalog, body.offline #refreshCatalog { display: none; }
+body:not([data-view="browse"]) #refreshCatalog, body.offline #refreshCatalog, body.closed #refreshCatalog { display: none; }
 body.has-patch #openCatalog, body.has-patch .tabs [data-view="plugin"] { display: none; }
 #viewBuild { overflow: hidden; }
 #builder { display: block; width: 100%; height: 100%; border: 0; }
@@ -196,11 +196,11 @@ body[data-view="settings"] .view[data-view="settings"] { display: block; }
 }
 .hint { color: var(--c-text-faint); font-size: 13px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.empty-card, #offline, .loader.card {
+.empty-card, #offline, #closed, .loader.card {
   max-width: 440px; margin: 10vh auto 0; text-align: left; padding: var(--s-6);
   background: var(--c-surface); border-radius: var(--r-lg);
 }
-.empty-card p, #offline p, .loader.card p { color: var(--c-text-muted); margin: 8px 0 22px; font-size: 14px; }
+.empty-card p, #offline p, #closed p, .loader.card p { color: var(--c-text-muted); margin: 8px 0 22px; font-size: 14px; }
 .empty-title { font: 500 26px/1.1 var(--f-display); letter-spacing: var(--tr-heading); margin-top: 14px; }
 .empty-card .row, #offline .row, .loader.card .row { justify-content: flex-start; }
 
@@ -252,9 +252,20 @@ body[data-view="settings"] .view[data-view="settings"] { display: block; }
 
 /* ---- browse ---- */
 #picker { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--c-bg); }
-#offline { display: none; }
-body.offline #picker { display: none; }
-body.offline #offline { display: block; }
+#offline, #closed { display: none; }
+body.offline #picker, body.closed #picker { display: none; }
+body.offline #offline, body.closed:not(.offline) #closed { display: block; }
+.invite { display: flex; gap: var(--s-2); }
+.invite input { flex: 1; min-width: 0; height: 38px; padding: 0 12px; border: 0; border-radius: var(--r-sm); background: var(--c-bg); font: 400 12px var(--f-mono); text-transform: uppercase; }
+.invite input::placeholder { color: var(--c-text-faint); }
+.setting-group .invite input { background: var(--c-surface); }
+.setting-group p { margin: 0; }
+.setting-group > p.hint { white-space: normal; }
+.invite-note { font-size: 13px; color: var(--c-text-muted); }
+#closed .invite-note { margin: 10px 0 0; min-height: 1.45em; font-size: 13px; }
+.invite-note.bad { color: var(--c-danger); }
+.installed-head { margin: 18px 0 8px; font-size: 13px; color: var(--c-text-muted); }
+#closed .installed { margin: 0; }
 .installed { display: grid; gap: 4px; margin: 0 0 18px; }
 .installed button { display: flex; justify-content: space-between; gap: 8px; background: var(--c-raised); text-align: left; }
 .installed small { color: var(--c-text-faint); font-family: var(--f-mono); }
@@ -263,6 +274,7 @@ body.offline #offline { display: block; }
 .overlay { position: absolute; inset: 0; display: none; place-items: center; z-index: 4; background: color-mix(in srgb, var(--c-bg) 96%, transparent); }
 /* the Build view says itself how its patch is doing */
 body.loading:not([data-view="build"]) #overlay { display: grid; }
+body:not(.denied) #enterInvite, body.denied #retryLoad, body.denied #enterInvite + button { display: none; }
 /* not over Browse or Settings: "Choose another" leads there */
 body.missing:not([data-view="browse"]):not([data-view="settings"]):not([data-view="build"]) #missing { display: grid; }
 .loader { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 300px; text-align: center; }

@@ -163,6 +163,11 @@ gets focus). Values the audio thread needs (the wait ratio) are pushed to it as 
 | `log`, `openUrl` | commands `app.log`, `app.openUrl` |
 | the 50 ms snapshot push | `patch`es of the subscribed stores |
 
+The closed beta's invite (`src/core/Invite.h`): the store `app` says how it stands (`access`: `unknown`, `open`, `valid`,
+`needed`, `rejected`, `limited`; `user`, `hasInvite`), never what it is. `app.setInvite {invite}` saves it (`""` removes
+it) and has it checked. Before each load of the picker the page sends `app.pickerToken {load}`; the event `picker.token
+{load, token, error}` answers it, and the page puts the token into the picker's address.
+
 ## Other channels
 
 Found in an audit of the code; each needs a place in the API above.

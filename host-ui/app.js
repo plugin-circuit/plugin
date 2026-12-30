@@ -29,7 +29,9 @@ const state = {
   page: 0,
   dragging: new Map(), // "m3" / "p1234" -> drags not yet ended in the core: its values are ours, ignore the core's
   endWaiters: new Map(), // key -> callbacks, one per drag released by the user and not yet acknowledged
-  pickerSrc: "",
+  pickerSrc: "",       // without its token
+  pickerAt: 0,         // when it was loaded
+  pickerLoad: 0,       // counts them
   editSlot: -1,
   wasLoading: false,
 };
@@ -82,6 +84,7 @@ function subscribeStores() {
     const was = state.app && state.app.online;
     state.app = v;
     if (v.online === false && was !== false) log("catalog unreachable:", v.error);
+    renderInvite();
     if (state.view === "browse") ensurePicker(); // came online: the picker; went offline: the installed list
     else document.body.classList.toggle("offline", v.online === false);
   });
@@ -118,16 +121,68 @@ function setView(view, tellHost = true) {
 
 function apiBase() { return (state.app && state.app.apiBase) || (state.snap && state.snap.apiBase) || "http://127.0.0.1:7790"; }
 
-// The catalog's reachability is the core's (the app store, PLAN 5.1): the picker loads once it says online.
+// The catalog's reachability is the core's (the app store, PLAN 5.1): the picker loads once it says online, and once the
+// store takes our invite. The core gets a picker token for each load, so the page never sees the invite.
+const PICKER_HOURS = 23; // its token is good for 24
 function ensurePicker(force = false) {
-  const online = state.app && state.app.online;
-  document.body.classList.toggle("offline", online === false);
-  if (online === false) { renderInstalled(); return; }
-  if (online !== true) return; // not checked yet: the app store's first answer calls this again
+  const app = state.app || {};
+  document.body.classList.toggle("offline", app.online === false);
+  if (closed()) state.pickerSrc = "";
+  if (app.online === false || closed()) { renderInstalled(); return; }
+  if (app.online !== true || !["open", "valid"].includes(app.access)) return; // the app store's next answer calls this again
   const type = { synth: "instrument", midi: "note-effect" }[state.snap && state.snap.kind] || "audio-effect,analyzer";
   // header=0: our header already shows the wordmark and the slot ("Choose an instrument")
   const src = `${apiBase()}/select?type=${encodeURIComponent(type)}&native=1&embed=1&header=0&state=host&theme=dark`;
-  if (force || state.pickerSrc !== src) { state.pickerSrc = src; $("picker").src = src; }
+  if (!force && state.pickerSrc === src && Date.now() - state.pickerAt < PICKER_HOURS * 3600e3) return;
+  state.pickerSrc = src;
+  state.pickerAt = Date.now();
+  command("app.pickerToken", { load: ++state.pickerLoad });
+}
+api.onEvent("picker.token", ({ load, token, error }) => {
+  if (load !== state.pickerLoad || !state.pickerSrc) return; // a newer load, or the store has closed meanwhile
+  if (error) { // the app store says so if it's offline or closed now
+    log("picker token:", error);
+    state.pickerSrc = "";
+    command("app.checkCatalog");
+    setTimeout(() => state.view === "browse" && ensurePicker(), 3000);
+    return;
+  }
+  $("picker").src = state.pickerSrc + (token ? `&access=${encodeURIComponent(token)}` : "");
+});
+
+// ---------------------------------------------------------------- the closed beta's invite
+const closed = () => !!state.app && ["needed", "rejected", "limited"].includes(state.app.access);
+function renderInvite() {
+  const { access, user, hasInvite, online } = state.app;
+  const was = document.body.classList.contains("closed");
+  document.body.classList.toggle("closed", closed());
+  document.body.classList.toggle("denied", access === "needed" || access === "rejected");
+  $("closedTitle").textContent = access === "rejected" ? "Your invite isn't valid" : access === "limited" ? "Too many tries" : "Enter your invite";
+  $("closedText").textContent = access === "rejected" ? "Check it for typos, or ask the person who sent it for a new one."
+    : access === "limited" ? "The store lets you try again in 15 minutes." : "The store is open to invited testers for now.";
+  $("inviteStatus").textContent = access === "open" ? "The store is open: no invite needed."
+    : access === "valid" ? `Valid${user ? `, you are ${user}` : ""}.`
+    : access === "rejected" ? "Your invite isn't valid."
+    : access === "limited" ? "Too many tries. Try again in 15 minutes."
+    : !hasInvite ? "No invite yet."
+    : online === false ? "Saved. It's checked once the store can be reached." : "Checking…";
+  $("inviteRemove").hidden = !hasInvite;
+  if (!hasInvite) $("inviteRemove").textContent = "Remove";
+  if (access === "valid") for (const note of document.querySelectorAll(".invite-note")) note.textContent = "";
+  if (was && !closed()) for (const input of document.querySelectorAll(".invite input")) input.value = "";
+  if (closed()) renderInstalled();
+}
+for (const form of document.querySelectorAll("[data-invite]")) {
+  const input = form.querySelector("input"), note = form.nextElementSibling;
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const invite = input.value.trim();
+    if (!invite) return;
+    note.classList.remove("bad");
+    note.textContent = "Checking…";
+    api.command("app.setInvite", { invite }).then(() => { note.textContent = ""; input.value = ""; })
+      .catch((err) => { note.classList.add("bad"); note.textContent = err.message; });
+  };
 }
 
 // Messages from the catalog's picker: only from our picker iframe, served by the catalog. Anything else in the page
@@ -550,16 +605,20 @@ $("paramFilter").addEventListener("input", () => renderParams());
 // ---- offline list
 function renderInstalled() {
   const list = (state.snap && state.snap.installed) || [];
-  const root = $("installed");
-  root.innerHTML = "";
-  $("offlineText").textContent = list.length ? "Plugins you already downloaded still work:" : `Start the catalog server at ${apiBase()}.`;
-  for (const p of list) {
-    const b = document.createElement("button");
-    b.innerHTML = `<span></span><small></small>`;
-    b.firstChild.textContent = p.name || p.id;
-    b.lastChild.textContent = p.vendor || "";
-    b.onclick = () => { command("plugin.load", { pluginId: p.id, sha256: p.sha256 }); setView("plugin"); };
-    root.appendChild(b);
+  const local = /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(apiBase() + "/");
+  $("offlineText").textContent = list.length ? "Plugins you already downloaded still work:"
+    : local ? `Start the catalog server at ${apiBase()}.` : "Check your internet connection.";
+  document.querySelector(".installed-head").hidden = !list.length;
+  for (const root of document.querySelectorAll(".installed")) {
+    root.innerHTML = "";
+    for (const p of list) {
+      const b = document.createElement("button");
+      b.innerHTML = `<span></span><small></small>`;
+      b.firstChild.textContent = p.name || p.id;
+      b.lastChild.textContent = p.vendor || "";
+      b.onclick = () => { command("plugin.load", { pluginId: p.id, sha256: p.sha256 }); setView("plugin"); };
+      root.appendChild(b);
+    }
   }
 }
 
@@ -574,6 +633,7 @@ $("openCatalog").onclick = () => {
   const p = state.snap && state.snap.plugin;
   if (p) command("app.openUrl", { url: `${apiBase()}/plugins/${encodeURIComponent(p.id)}` });
 };
+$("inviteRemove").onclick = confirmFirst($("inviteRemove"), () => "Remove? Click again", () => command("app.setInvite", { invite: "" }));
 $("retryCatalog").onclick = () => command("app.checkCatalog");
 $("refreshCatalog").onclick = () => { command("app.checkCatalog"); ensurePicker(true); };
 $("retryLoad").onclick = () => {

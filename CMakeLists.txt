@@ -127,7 +127,25 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 endif()
 
 # --- tanh-net (vendored from tanh-lib): platform-native HTTPS + SHA-256 ---------------
-set(TANH_NET_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net)
+# A bearer token and POST aren't in tanh-lib yet: patched in a copy (docs/UPSTREAM.md)
+set(TANH_NET_DIR ${CMAKE_CURRENT_BINARY_DIR}/tanh-net)
+set(TANH_NET_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/tanh-net-bearer-post.patch)
+file(GLOB_RECURSE TANH_NET_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net CONFIGURE_DEPENDS
+	${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/*.h ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/*.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/*.mm)
+file(REMOVE_RECURSE ${TANH_NET_DIR}-patched)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/ DESTINATION ${TANH_NET_DIR}-patched)
+execute_process(COMMAND ${CMAKE_COMMAND} -E env GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR} git apply ${TANH_NET_PATCH}
+	WORKING_DIRECTORY ${TANH_NET_DIR}-patched RESULT_VARIABLE rc) # the ceiling: git would look for the files in our own repo
+file(READ ${TANH_NET_DIR}-patched/include/tanh/net/HttpClient.h patched)
+if (NOT rc EQUAL 0 OR NOT patched MATCHES "m_bearer_token")
+	message(FATAL_ERROR "Couldn't apply ${TANH_NET_PATCH}")
+endif()
+foreach(file ${TANH_NET_FILES}) # unchanged ones aren't built again
+	configure_file(${TANH_NET_DIR}-patched/${file} ${TANH_NET_DIR}/${file} COPYONLY)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/${file})
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TANH_NET_PATCH})
 add_library(tanh-net STATIC ${TANH_NET_DIR}/src/HttpClient.cpp ${TANH_NET_DIR}/src/Sha256.cpp)
 target_include_directories(tanh-net PUBLIC ${TANH_NET_DIR}/include PRIVATE ${TANH_NET_DIR}/src)
 if (APPLE)
@@ -151,6 +169,7 @@ add_library(plugincircuit-core STATIC
 	src/core/Sha256.cpp
 	src/core/Archive.cpp
 	src/core/Http.cpp
+	src/core/Invite.cpp
 	src/core/Catalog.cpp
 	src/core/PackageCache.cpp
 	src/core/Settings.cpp
@@ -372,6 +391,13 @@ if (WASM_CLANG_EXECUTABLE AND WASM_LD_EXECUTABLE)
 		add_dependencies(plugincircuit-session-save-test test-wclaps PluginCircuit_clap)
 		add_test(NAME session-save COMMAND plugincircuit-session-save-test ${PLUGINCIRCUIT_CLAP_UNDER_TEST} ${TEST_WCLAPS_DIR}/dist)
 		set_tests_properties(session-save PROPERTIES TIMEOUT 120)
+		# the closed beta's invite: where it is sent and where it isn't, what works without one
+		add_executable(plugincircuit-invite-test tests/invite_test.cpp src/plugin/StateCodec.cpp src/plugin/Macros.cpp)
+		target_include_directories(plugincircuit-invite-test PRIVATE src)
+		target_link_libraries(plugincircuit-invite-test PRIVATE plugincircuit-core)
+		add_dependencies(plugincircuit-invite-test test-wclaps PluginCircuit_clap)
+		add_test(NAME invite COMMAND plugincircuit-invite-test ${PLUGINCIRCUIT_CLAP_UNDER_TEST} ${TEST_WCLAPS_DIR}/dist)
+		set_tests_properties(invite PROPERTIES TIMEOUT 60)
 		if (APPLE) # what clap-wrapper makes of it
 			foreach(format vst3 au)
 				set(name plugincircuit-offline-render-${format}-test)
@@ -431,6 +457,7 @@ if (BUN_EXECUTABLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../website/node_module
 	add_test(NAME host-ui-picker-messages COMMAND ${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/host-ui/picker_messages.ts)
 	# the views render from the API's stores and follow their patches (PLAN.md phase 3)
 	add_test(NAME host-ui-stores COMMAND ${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/host-ui/stores.ts)
+	add_test(NAME host-ui-invite COMMAND ${BUN_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/host-ui/invite.ts)
 endif()
 # The WCLAP's tail is read and reported (a bundle dir of a delay or reverb, e.g. OpenRB Delay)
 set(PLUGINCIRCUIT_TEST_TAIL_WCLAP "" CACHE PATH "Bundle dir of a WCLAP with a tail (delay/reverb) for the tail test")

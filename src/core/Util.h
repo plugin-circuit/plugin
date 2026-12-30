@@ -32,6 +32,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 fs::path findWclapRoot(const fs::path &dir);
 
 // --- HTTP ------------------------------------------------------------------------------
+// Requests to the store carry the invite, if there is one (core/Invite.h).
 struct HttpResult {
 	long status = 0;
 	std::vector<uint8_t> body;
@@ -43,6 +44,7 @@ struct HttpResult {
 using HttpProgress = std::function<bool(uint64_t received, uint64_t total)>;
 // Small resources (JSON) into memory.
 HttpResult httpGetString(const std::string &url, long timeoutSeconds = 15);
+HttpResult httpPostString(const std::string &url, const std::string &json, long timeoutSeconds = 15);
 // Large payloads into a file, resuming a partial file when present. `body` stays empty.
 HttpResult httpDownload(const std::string &url, const fs::path &destination, const HttpProgress &progress = {},
                         long timeoutSeconds = 120);

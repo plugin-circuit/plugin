@@ -1,0 +1,353 @@
+HttpClient: a bearer token that stays with the URL's own origin when a redirect leads elsewhere, and POST. For tanh-lib
+(components/net); applied by CMakeLists.txt to a copy of third_party/tanh-net in the build folder.
+
+diff --git a/include/tanh/net/HttpClient.h b/include/tanh/net/HttpClient.h
+--- a/include/tanh/net/HttpClient.h
++++ b/include/tanh/net/HttpClient.h
+@@ -73,6 +73,10 @@ public:
+         /// destination already exists. Servers that ignore Range are detected
+         /// (a 200 where 206 was expected) and the file is restarted.
+         bool m_allow_resume = true;
++        /// Sent as `Authorization: Bearer <token>` when not empty, to the URL's
++        /// own origin only: a redirect to another scheme, host or port is
++        /// followed without it.
++        std::string m_bearer_token;
+     };
+ 
+     HttpClient();
+@@ -97,6 +101,14 @@ public:
+                              std::string& out_body,
+                              std::size_t max_bytes = std::size_t{4} * 1024 * 1024);
+ 
++    /// Send `body` with POST and collect the answer in memory, as get_to_string()
++    /// does.
++    HttpResult post_to_string(const std::string& url,
++                              const std::string& body,
++                              const std::string& content_type,
++                              std::string& out_body,
++                              std::size_t max_bytes = std::size_t{4} * 1024 * 1024);
++
+     /// Ask the in-flight request to stop. Safe from any thread; a request that
+     /// has already finished is unaffected. The flag stays set until reset().
+     void cancel();
+diff --git a/src/HttpBackend.h b/src/HttpBackend.h
+--- a/src/HttpBackend.h
++++ b/src/HttpBackend.h
+@@ -27,6 +27,13 @@ struct Request {
+ 
+     int m_timeout_seconds = 60;
+ 
++    /// For the origin of m_url only, never for where a redirect leads.
++    std::string m_bearer_token;
++
++    /// POST with this body when set; else GET.
++    const std::string* m_post_body = nullptr;
++    std::string m_content_type;
++
+     /// Polled by the backend; never null.
+     const std::atomic<bool>* m_cancelled = nullptr;
+     /// May point at an empty std::function; backends must check before calling.
+diff --git a/src/HttpClient.cpp b/src/HttpClient.cpp
+--- a/src/HttpClient.cpp
++++ b/src/HttpClient.cpp
+@@ -7,6 +7,7 @@
+ #include <filesystem>
+ #include <string>
+ #include <system_error>
++#include <utility>
+ 
+ #include "HttpBackend.h"
+ 
+@@ -24,7 +25,7 @@ struct HttpClient::Backend {};
+ 
+ HttpClient::HttpClient() : HttpClient(Options{}) {}
+ 
+-HttpClient::HttpClient(Options options) : m_options(options) {}
++HttpClient::HttpClient(Options options) : m_options(std::move(options)) {}
+ 
+ HttpClient::~HttpClient() = default;
+ 
+@@ -74,6 +75,7 @@ HttpResult HttpClient::get_to_file(const std::string& url,
+     request.m_timeout_seconds = m_options.m_timeout_seconds;
+     request.m_cancelled = &m_cancelled;
+     request.m_on_progress = &on_progress;
++    request.m_bearer_token = m_options.m_bearer_token;
+ 
+     return detail::perform(request);
+ }
+@@ -96,6 +98,34 @@ HttpResult HttpClient::get_to_string(const std::string& url,
+     request.m_cancelled = &m_cancelled;
+     request.m_body = &out_body;
+     request.m_max_body_bytes = max_bytes;
++    request.m_bearer_token = m_options.m_bearer_token;
++
++    return detail::perform(request);
++}
++
++HttpResult HttpClient::post_to_string(const std::string& url,
++                                      const std::string& body,
++                                      const std::string& content_type,
++                                      std::string& out_body,
++                                      std::size_t max_bytes) {
++    out_body.clear();
++
++    if (!url.starts_with("https://") && !url.starts_with("http://")) {
++        HttpResult result;
++        result.m_status = HttpStatus::NetworkError;
++        result.m_message = "Only http and https URLs are accepted.";
++        return result;
++    }
++
++    detail::Request request;
++    request.m_url = url;
++    request.m_timeout_seconds = m_options.m_timeout_seconds;
++    request.m_cancelled = &m_cancelled;
++    request.m_body = &out_body;
++    request.m_max_body_bytes = max_bytes;
++    request.m_bearer_token = m_options.m_bearer_token;
++    request.m_post_body = &body;
++    request.m_content_type = content_type;
+ 
+     return detail::perform(request);
+ }
+diff --git a/src/HttpClient_apple.mm b/src/HttpClient_apple.mm
+--- a/src/HttpClient_apple.mm
++++ b/src/HttpClient_apple.mm
+@@ -70,6 +70,29 @@ - (void)URLSession:(NSURLSession*)session
+     completion_handler(NSURLSessionResponseAllow);
+ }
+ 
++// The bearer token is for the origin it was meant for. NSURLSession copies the
++// headers of the request to wherever a redirect leads.
++- (void)URLSession:(NSURLSession*)session
++                          task:(NSURLSessionTask*)task
++    willPerformHTTPRedirection:(NSHTTPURLResponse*)response
++                    newRequest:(NSURLRequest*)new_request
++             completionHandler:(void (^)(NSURLRequest*))completion_handler {
++    NSURL* const from = task.originalRequest.URL;
++    NSURL* const to = new_request.URL;
++    const auto port = [](NSURL* url) {
++        if (url.port != nil) { return url.port.intValue; }
++        return [url.scheme caseInsensitiveCompare:@"https"] == NSOrderedSame ? 443 : 80;
++    };
++    const bool same_origin = [from.scheme caseInsensitiveCompare:to.scheme] == NSOrderedSame &&
++                             [from.host caseInsensitiveCompare:to.host] == NSOrderedSame &&
++                             port(from) == port(to);
++    NSString* const authorization =
++        [task.originalRequest valueForHTTPHeaderField:@"Authorization"];
++    NSMutableURLRequest* const next = [new_request mutableCopy];
++    [next setValue:same_origin ? authorization : nil forHTTPHeaderField:@"Authorization"];
++    completion_handler(next);
++}
++
+ - (void)URLSession:(NSURLSession*)session
+           dataTask:(NSURLSessionDataTask*)data_task
+     didReceiveData:(NSData*)data {
+@@ -181,7 +204,19 @@ HttpResult perform(const Request& request) {
+                                                                delegateQueue:queue];
+ 
+         NSMutableURLRequest* const http_request = [NSMutableURLRequest requestWithURL:url];
+-        http_request.HTTPMethod = @"GET";
++        http_request.HTTPMethod = request.m_post_body != nullptr ? @"POST" : @"GET";
++        if (request.m_post_body != nullptr) {
++            http_request.HTTPBody = [NSData dataWithBytes:request.m_post_body->data()
++                                                   length:request.m_post_body->size()];
++            [http_request setValue:[NSString stringWithUTF8String:request.m_content_type.c_str()]
++                forHTTPHeaderField:@"Content-Type"];
++        }
++        if (!request.m_bearer_token.empty()) {
++            NSString* const token =
++                [NSString stringWithUTF8String:request.m_bearer_token.c_str()];
++            [http_request setValue:[@"Bearer " stringByAppendingString:token ?: @""]
++                forHTTPHeaderField:@"Authorization"];
++        }
+         if (resume_from > 0) {
+             [http_request setValue:[NSString stringWithFormat:@"bytes=%llu-", resume_from]
+                 forHTTPHeaderField:@"Range"];
+diff --git a/src/HttpClient_curl.cpp b/src/HttpClient_curl.cpp
+--- a/src/HttpClient_curl.cpp
++++ b/src/HttpClient_curl.cpp
+@@ -169,8 +169,22 @@ HttpResult perform(const Request& request) {
+     if (transfer.m_resume_offset > 0) {
+         const std::string range = "Range: bytes=" + std::to_string(transfer.m_resume_offset) + "-";
+         headers = curl_slist_append(headers, range.c_str());
+-        curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers);
+     }
++    if (request.m_post_body != nullptr) {
++        const std::string type = "Content-Type: " + request.m_content_type;
++        headers = curl_slist_append(headers, type.c_str());
++        curl_easy_setopt(handle, CURLOPT_POSTFIELDS, request.m_post_body->c_str());
++        curl_easy_setopt(handle,
++                         CURLOPT_POSTFIELDSIZE_LARGE,
++                         static_cast<curl_off_t>(request.m_post_body->size()));
++    }
++    // As an option rather than a header: curl then keeps it from the hosts a
++    // redirect leads to (CURLOPT_UNRESTRICTED_AUTH is off).
++    if (!request.m_bearer_token.empty()) {
++        curl_easy_setopt(handle, CURLOPT_HTTPAUTH, static_cast<long>(CURLAUTH_BEARER));
++        curl_easy_setopt(handle, CURLOPT_XOAUTH2_BEARER, request.m_bearer_token.c_str());
++    }
++    if (headers != nullptr) { curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers); }
+ 
+     const CURLcode code = curl_easy_perform(handle);
+ 
+diff --git a/src/HttpClient_windows.cpp b/src/HttpClient_windows.cpp
+--- a/src/HttpClient_windows.cpp
++++ b/src/HttpClient_windows.cpp
+@@ -9,7 +9,9 @@
+ #include <winhttp.h>
+ // clang-format on
+ 
++#include <algorithm>
+ #include <atomic>
++#include <cctype>
+ #include <cstddef>
+ #include <cstdint>
+ #include <fstream>
+@@ -54,9 +56,56 @@ std::string last_error_message(const char* what) {
+     return std::string(what) + " failed (GetLastError=" + std::to_string(GetLastError()) + ")";
+ }
+ 
+-}  // namespace
++/// "https://host" or "https://host:port", lower case, without a default port.
++std::string origin_of(const std::string& url) {
++    const std::size_t host = url.find("://");
++    if (host == std::string::npos) { return {}; }
++    std::string origin = url.substr(0, url.find_first_of("/?#", host + 3));
++    std::transform(origin.begin(), origin.end(), origin.begin(), [](unsigned char c) {
++        return static_cast<char>(std::tolower(c));
++    });
++    const std::string usual = origin.starts_with("https:") ? ":443" : ":80";
++    if (origin.ends_with(usual)) { origin.resize(origin.size() - usual.size()); }
++    return origin;
++}
+ 
+-HttpResult perform(const Request& request) {
++/// Where a Location header leads, or empty.
++std::string resolve(const std::string& url, const std::string& location) {
++    if (location.starts_with("https://") || location.starts_with("http://")) { return location; }
++    if (location.starts_with("//")) { return url.substr(0, url.find("//")) + location; }
++    if (location.starts_with("/")) { return origin_of(url) + location; }
++    return {};
++}
++
++std::string location_header(HINTERNET http_request) {
++    std::wstring wide(4096, L'\0');
++    DWORD size = static_cast<DWORD>(wide.size() * sizeof(wchar_t));
++    if (!WinHttpQueryHeaders(http_request,
++                             WINHTTP_QUERY_LOCATION,
++                             WINHTTP_HEADER_NAME_BY_INDEX,
++                             wide.data(),
++                             &size,
++                             WINHTTP_NO_HEADER_INDEX)) {
++        return {};
++    }
++    wide.resize(size / sizeof(wchar_t));
++    const int length = WideCharToMultiByte(
++        CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
++    std::string text(static_cast<std::size_t>(std::max(length, 0)), '\0');
++    WideCharToMultiByte(CP_UTF8,
++                        0,
++                        wide.data(),
++                        static_cast<int>(wide.size()),
++                        text.data(),
++                        length,
++                        nullptr,
++                        nullptr);
++    return text;
++}
++
++/// With a bearer token WinHTTP doesn't follow redirects itself, as it would send
++/// the token along: `redirect` then says where the server points to.
++HttpResult perform_once(const Request& request, std::string& redirect) {
+     HttpResult result;
+ 
+     const std::wstring url = widen(request.m_url);
+@@ -117,7 +166,7 @@ HttpResult perform(const Request& request) {
+     }
+ 
+     const Handle http_request(WinHttpOpenRequest(connection.m_value,
+-                                                 L"GET",
++                                                 request.m_post_body != nullptr ? L"POST" : L"GET",
+                                                  path.c_str(),
+                                                  nullptr,
+                                                  WINHTTP_NO_REFERER,
+@@ -140,12 +189,39 @@ HttpResult perform(const Request& request) {
+                                  WINHTTP_ADDREQ_FLAG_ADD);
+     }
+ 
++    if (!request.m_bearer_token.empty()) {
++        const std::wstring authorization = L"Authorization: Bearer " + widen(request.m_bearer_token);
++        DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
++        if (!WinHttpSetOption(http_request.m_value,
++                              WINHTTP_OPTION_REDIRECT_POLICY,
++                              &never,
++                              sizeof(never)) ||
++            !WinHttpAddRequestHeaders(http_request.m_value,
++                                      authorization.c_str(),
++                                      static_cast<DWORD>(authorization.size()),
++                                      WINHTTP_ADDREQ_FLAG_ADD)) {
++            result.m_status = HttpStatus::NetworkError;
++            result.m_message = last_error_message("WinHttpAddRequestHeaders");
++            return result;
++        }
++    }
++
++    std::string post_body;
++    if (request.m_post_body != nullptr) {
++        post_body = *request.m_post_body; // WinHttpSendRequest takes it as non-const
++        const std::wstring type = L"Content-Type: " + widen(request.m_content_type);
++        WinHttpAddRequestHeaders(http_request.m_value,
++                                 type.c_str(),
++                                 static_cast<DWORD>(type.size()),
++                                 WINHTTP_ADDREQ_FLAG_ADD);
++    }
++
+     if (!WinHttpSendRequest(http_request.m_value,
+                             WINHTTP_NO_ADDITIONAL_HEADERS,
+                             0,
+-                            WINHTTP_NO_REQUEST_DATA,
+-                            0,
+-                            0,
++                            post_body.empty() ? WINHTTP_NO_REQUEST_DATA : post_body.data(),
++                            static_cast<DWORD>(post_body.size()),
++                            static_cast<DWORD>(post_body.size()),
+                             0) ||
+         !WinHttpReceiveResponse(http_request.m_value, nullptr)) {
+         result.m_status = HttpStatus::NetworkError;
+@@ -163,6 +239,10 @@ HttpResult perform(const Request& request) {
+                         WINHTTP_NO_HEADER_INDEX);
+     result.m_http_code = static_cast<int>(status_code);
+ 
++    if (!request.m_bearer_token.empty() && status_code >= 300 && status_code < 400) {
++        redirect = resolve(request.m_url, location_header(http_request.m_value));
++    }
++
+     if (status_code < 200 || status_code >= 300) {
+         result.m_status = HttpStatus::HttpError;
+         result.m_message = "Server returned HTTP " + std::to_string(status_code);
+@@ -282,6 +362,24 @@ HttpResult perform(const Request& request) {
+     return result;
+ }
+ 
++}  // namespace
++
++HttpResult perform(const Request& request) {
++    Request current = request;
++    for (int redirects = 0;; ++redirects) {
++        std::string redirect;
++        HttpResult result = perform_once(current, redirect);
++        if (redirect.empty() || redirects == 5) { return result; }
++        // the same limit WinHTTP has by default
++        if (current.m_url.starts_with("https:") && !redirect.starts_with("https:")) {
++            return result;
++        }
++        if (origin_of(redirect) != origin_of(current.m_url)) { current.m_bearer_token.clear(); }
++        if (result.m_http_code != 307 && result.m_http_code != 308) { current.m_post_body = nullptr; }
++        current.m_url = redirect;
++    }
++}
++
+ bool backend_supported() {
+     return true;
+ }

@@ -146,14 +146,14 @@ const catalog = await page.evaluate(async () => {
   const w = window as any
   const sleep = (t: number) => new Promise((r) => setTimeout(r, t))
   w.setView("browse")
-  w.__patch("app", { online: false, apiBase: "http://127.0.0.1:9", error: "refused" })
+  w.__patch("app", { ...w.__stores.app, online: false, error: "refused" })
   await sleep(20)
   const offline = document.body.classList.contains("offline")
   const checks = () => w.__requests.filter((r: any) => r.name === "app.checkCatalog").length
   const before = checks()
   ;(document.querySelector("#retryCatalog") as HTMLElement).click()
   const retried = checks() === before + 1
-  w.__patch("app", { online: true, apiBase: "http://127.0.0.1:9", error: "" })
+  w.__patch("app", { ...w.__stores.app })
   await sleep(20)
   const picker = (document.querySelector("#picker") as HTMLIFrameElement).getAttribute("src") || ""
   w.setView("params")

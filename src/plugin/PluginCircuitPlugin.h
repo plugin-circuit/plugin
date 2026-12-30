@@ -132,6 +132,7 @@ private:
 		PackageCache::InUse inUse;
 		std::string error;
 		bool missing = false; // the plugin can't be fetched: keep its state
+		bool denied = false;  // for want of a valid invite
 	};
 
 	struct UiEvent {
@@ -414,6 +415,7 @@ private:
 	std::atomic<bool> loading_{false};  // until the plugin is swapped in, or failed
 	std::atomic<bool> finishing_{false};    // inside finishLoad(), whose calls to the DAW may come back to us
 	std::atomic<bool> restartAsked_{false}; // by the plugin meanwhile
+	bool loadOnInvite_ = false;         // main thread: missingState_ only waits for a valid invite
 	bool overdue_ = false;              // main thread: this load took longer than kOpenWait
 	std::recursive_mutex mainWork_;     // held while a state or the offline mode waits for a load
 	std::atomic<bool> offline_{false};  // clap.render: the DAW isn't playing in real time

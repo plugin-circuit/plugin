@@ -2,6 +2,7 @@
 
 #include "core/Catalog.h"
 #include "core/CatalogHealth.h"
+#include "core/Invite.h"
 #include "gui/BuilderFiles.h"
 #include "plugin/PluginCircuitPlugin.h"
 
@@ -279,17 +280,33 @@ void EditorCore::registerApi() {
 		setView("browse");
 		return choc::value::Value(true);
 	});
-	// the catalog's reachability, checked by the core (CatalogHealth): online null until the first answer
+	// the catalog's reachability and whether it takes our invite, checked by the core (CatalogHealth): online null until
+	// the first answer. The page never gets the invite itself.
 	api.store("app", {[] {
 		                  const auto h = CatalogHealth::status();
 		                  auto v = choc::value::createObject("App", "apiBase", h.apiBase, "error", h.error);
 		                  v.addMember("online", h.online < 0 ? choc::value::Value() : choc::value::Value(h.online == 1));
+		                  static const char *const access[] = {"unknown", "open", "valid", "needed", "rejected", "limited"};
+		                  v.addMember("access", std::string(access[size_t(Invite::access())]));
+		                  v.addMember("user", Invite::user());
+		                  v.addMember("hasInvite", Invite::entered());
 		                  return v;
 	                  },
-	                  [] { return CatalogHealth::version(); },
+	                  [] { return Api::mix(CatalogHealth::version(), Invite::version()); },
 	                  {}});
 	api.command("app.checkCatalog", [](const choc::value::ValueView &, std::string &) {
 		CatalogHealth::checkNow();
+		return choc::value::Value(true);
+	});
+	api.command("app.setInvite", [](const choc::value::ValueView &a, std::string &error) { // {invite}: "" removes it
+		error = Invite::set(a.isObject() && a.hasObjectMember("invite") ? a["invite"].getWithDefault<std::string>("") : "");
+		if (error.empty()) CatalogHealth::checkNow();
+		return choc::value::Value(true);
+	});
+	// {load}: answered by the event picker.token {load, token, error}
+	api.command("app.pickerToken", [this](const choc::value::ValueView &a, std::string &) {
+		pickerLoad = a.isObject() && a.hasObjectMember("load") ? a["load"].getWithDefault<int64_t>(0) : 0;
+		pickerToken = CatalogHealth::askPickerToken();
 		return choc::value::Value(true);
 	});
 	api.command("app.log", [](const choc::value::ValueView &a, std::string &) {
@@ -325,6 +342,11 @@ void EditorCore::sendPatches() {
 	if (!web || !pageReady) return;
 	const auto t0 = std::chrono::steady_clock::now();
 	api.tick(std::chrono::duration<double>(t0.time_since_epoch()).count());
+	if (pickerToken)
+		if (const auto t = CatalogHealth::takePickerToken(pickerToken)) {
+			pickerToken = 0;
+			api.emit("picker.token", choc::value::createObject("PickerToken", "load", pickerLoad, "token", t->token, "error", t->error));
+		}
 	// the DAW's notes on the on-screen keyboard (queued by the audio thread while it is open)
 	auto notes = choc::value::createEmptyArray();
 	plugin.takeDawNotes([&](const PluginCircuitPlugin::DawNote &n) {

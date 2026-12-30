@@ -114,6 +114,8 @@ protected:
 	static constexpr uint32_t kKeyboardHeight = 112;
 	Api api;                // the page's one API (docs/MESSAGING.md): this editor is transport plus window logic
 	bool pageReady = false; // the page said hello
+	uint64_t pickerToken = 0; // asked for, 0 none
+	int64_t pickerLoad = 0;   // the page's number for it
 	std::string token;      // only our own pages know it: see create()
 	int ticks = 0;
 	std::chrono::steady_clock::time_point callsAt{}, reconcileAt{};

@@ -1,6 +1,7 @@
 #include "plugin/PluginCircuitPlugin.h"
 
 #include "api/SettingsSchema.h"
+#include "core/Invite.h"
 #include "core/Settings.h"
 
 #include "gui/Editor.h"
@@ -1010,6 +1011,8 @@ void PluginCircuitPlugin::runLoad(LoadJob job) {
 				if (!result->module) result->error = error;
 			}
 		}
+		result->denied = result->missing && Invite::denied();
+		if (result->denied) result->error = Invite::whyDenied();
 		result->meta = meta;
 		loadDone(std::move(result));
 	});
@@ -1156,6 +1159,7 @@ void PluginCircuitPlugin::loadFailed(LoadJob &job, bool missing) {
 			if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 		}
 	}
+	loadOnInvite_ = job.denied && missingState_;
 	setStatus(missing ? Status::Missing : Status::Error, job.error);
 }
 
@@ -1211,6 +1215,7 @@ void PluginCircuitPlugin::housekeeping() {
 	std::unique_lock work(mainWork_, std::try_to_lock);
 	if (!work) return; // a state is being loaded on another thread, which does this itself
 	Settings::poll(); // another process changed settings.json
+	Invite::poll();
 	// errors: the bridge's diagnostics since the last look, and the module's own (sticky: reported once)
 	for (const auto end = bridgelog::end(); bridgeCursor_ < end; ++bridgeCursor_) {
 		if (end - bridgeCursor_ > 64) bridgeCursor_ = end - 64; // the ring's size: older ones are gone
@@ -1247,6 +1252,10 @@ void PluginCircuitPlugin::housekeeping() {
 			loading_ = false;
 			if (unwanted_.exchange(false)) setStatus(current_ ? Status::Ready : Status::Empty, current_ ? current_->meta.name : "");
 		}
+	}
+	if (loadOnInvite_ && !loading_ && Invite::allowed()) {
+		loadOnInvite_ = false;
+		if (!current_ && missingState_) uiLoad(missingState_->pluginId, missingState_->packageSha256);
 	}
 	// free retired slots once the audio thread has let go of them
 	bool audioIdle = !processing_.load();

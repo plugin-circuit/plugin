@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <random>
@@ -70,6 +71,8 @@ public:
 	std::atomic<double> delay{0}, catalogDelay{0}; // of a bundle, of a plugin's metadata
 	std::atomic<int> requests{0};
 	std::map<std::string, std::string> routes; // filled before the first request
+	// may answer a request instead: status line, headers, empty line, body; "" leaves it to the routes. Set before the first.
+	std::function<std::string(const std::string &request)> special;
 
 	SlowStore() {
 #if defined(_WIN32)
@@ -112,19 +115,31 @@ private:
 			if (n <= 0) break;
 			request.append(buffer, size_t(n));
 		}
-		const auto from = request.find(' ') + 1;
-		const auto route = routes.find(request.substr(from, request.find(' ', from) - from));
-		if (route != routes.end())
-			std::this_thread::sleep_for(std::chrono::duration<double>(route->first.find("/v1/bundles/") == 0 ? delay.load() : catalogDelay.load()));
-		const std::string body = route != routes.end() ? route->second : "{}";
-		const std::string reply = std::string("HTTP/1.1 ") + (route != routes.end() ? "200 OK" : "404 Not Found") +
-		                          "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+		if (const auto at = request.find("Content-Length: "); at != std::string::npos) {
+			const auto whole = request.find("\r\n\r\n") + 4 + size_t(std::atoi(request.c_str() + at + 16));
+			while (request.size() < whole) {
+				const auto n = recv(client, buffer, sizeof(buffer), 0);
+				if (n <= 0) break;
+				request.append(buffer, size_t(n));
+			}
+		}
+		std::string reply = special ? special(request) : std::string();
+		if (reply.empty()) reply = fromRoutes(request);
 		for (size_t sent = 0; sent < reply.size();) {
 			const auto n = send(client, reply.data() + sent, int(reply.size() - sent), 0);
 			if (n <= 0) break;
 			sent += size_t(n);
 		}
 		close(client);
+	}
+	std::string fromRoutes(const std::string &request) {
+		const auto from = request.find(' ') + 1;
+		const auto route = routes.find(request.substr(from, request.find(' ', from) - from));
+		if (route != routes.end())
+			std::this_thread::sleep_for(std::chrono::duration<double>(route->first.find("/v1/bundles/") == 0 ? delay.load() : catalogDelay.load()));
+		const std::string body = route != routes.end() ? route->second : "{}";
+		return std::string("HTTP/1.1 ") + (route != routes.end() ? "200 OK" : "404 Not Found") +
+		                          "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
 	}
 	Socket listener_ = kNone;
 	std::atomic<bool> stop_{false};

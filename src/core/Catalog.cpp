@@ -1,5 +1,7 @@
 #include "core/Catalog.h"
 
+#include "core/Invite.h"
+
 #include <choc/text/choc_JSON.h>
 
 #include <fstream>
@@ -50,6 +52,12 @@ bool isHexSha(const std::string &s) {
 	return true;
 }
 
+std::string explain(const HttpResult &r, const char *what) {
+	if (!r.error.empty()) return r.error;
+	if (r.status == 401) return Invite::whyDenied();
+	return std::string(what) + " HTTP " + std::to_string(r.status);
+}
+
 std::string randomSuffix() {
 	std::random_device rd;
 	return std::to_string(rd()) + std::to_string(rd());
@@ -60,7 +68,7 @@ std::string randomSuffix() {
 std::optional<CatalogPlugin> Catalog::fetchPlugin(const std::string &pluginId, std::string &error) {
 	auto res = httpGetString(Paths::apiBase() + "/v1/plugins/" + urlEncode(pluginId), 15);
 	if (!res.ok()) {
-		error = res.error.empty() ? "catalog HTTP " + std::to_string(res.status) : res.error;
+		error = explain(res, "catalog");
 		return std::nullopt;
 	}
 	try {
@@ -129,7 +137,7 @@ fs::path Catalog::ensurePackage(const std::string &sha256, const HttpProgress &p
 	fs::create_directories(partial.parent_path(), ec);
 	auto res = httpDownload(Paths::apiBase() + "/v1/bundles/" + sha256, partial, progress, 600);
 	if (!res.ok()) {
-		error = res.error.empty() ? "download HTTP " + std::to_string(res.status) : res.error;
+		error = explain(res, "download");
 		return {};
 	}
 	auto actual = sha256HexOfFile(partial);

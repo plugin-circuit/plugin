@@ -118,6 +118,24 @@ int main(int argc, char **argv) {
 		}
 		loader.join();
 		CHECK(wrong == 0, "loaded on another thread: %d times without it", wrong);
+		// a DAW that asks for the latency once it's told, and no more, has the right one
+		int stale = 0;
+		for (int i = 0; i < 60; ++i) {
+			Unit told(library, false);
+			told.load(sessions.state(sessions.gain, kGainDb));
+			int seen = told.latencyChanges;
+			double known = 0;
+			std::atomic<bool> set{false};
+			std::thread worker([&] {
+				told.load(sessions.state(sessions.latency, 0));
+				set = true;
+			});
+			while (!set || seen != told.latencyChanges)
+				if (const int now = told.latencyChanges; now != seen) seen = now, known = told.latency();
+			worker.join();
+			if (known != told.latency() || known == 0) ++stale;
+		}
+		CHECK(stale == 0, "the DAW is left with an old latency: %d of 60", stale);
 		// a main thread that waits for that other one: held up for a moment, not for each AU, and the plugins are there
 		Unit blocked(library, false), blockedToo(library, false);
 		const auto t = TestClock::now();

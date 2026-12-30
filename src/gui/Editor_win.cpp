@@ -52,30 +52,14 @@ void adopt(HWND child, HWND parent) {
 
 class WinEditor;
 
-// WebView2's controls of a page in this process, ours or a hosted plugin's (wclap-bridge pins two copies of CHOC, alike
-// in their Windows part; editor-window-* fails if that changes): CHOC keeps them private, in the object it leaves with
-// its window. An explicit instantiation may name private members.
-template <class Class, class Type>
-Class *ownerOf(Type Class::*);
-ICoreWebView2Controller *controllerIn(LONG_PTR chocPage);
-template <auto controller>
-struct ChocPage {
-	friend ICoreWebView2Controller *controllerIn(LONG_PTR page) { return reinterpret_cast<decltype(ownerOf(controller))>(page)->*controller; }
-};
-template struct ChocPage<&choc::ui::WebView::Pimpl::coreWebViewController>;
-
-bool isPage(HWND h) {
-	wchar_t name[64] = {};
-	GetClassNameW(h, name, 64);
-	return std::wcsncmp(name, L"CHOCWebView", 11) == 0;
+// wclap-bridge's window around a hosted page takes the page's zoom, the factor times 1000, with this message, also
+// before WebView2 has started. It answers 1, other windows don't; 0 changes nothing.
+bool setPageZoom(HWND h, double zoom) {
+	static const UINT message = RegisterWindowMessageW(L"wclap-bridge.page-zoom");
+	return SendMessageW(h, message, WPARAM(std::lround(zoom * 1000)), 0) == 1;
 }
-// nullptr until WebView2 has started
-ICoreWebView2Controller *controllerOf(HWND page) {
-	const auto object = GetWindowLongPtrW(page, GWLP_USERDATA);
-	return object ? controllerIn(object) : nullptr;
-}
+bool isPage(HWND h) { return setPageZoom(h, 0); }
 
-constexpr UINT_PTR kZoomTimer = 1; // the container's
 constexpr UINT kAskForSize = WM_APP + 1; // to the container, with width and height
 
 // One window class for the container and the holder; the container reports its size changes.
@@ -127,10 +111,6 @@ public:
 		else requestSize(width, height);
 	}
 	void askForSize(uint32_t w, uint32_t h) { requestSize(w, h); }
-	void zoomAgain() {
-		KillTimer(container, kZoomTimer);
-		layout();
-	}
 
 protected:
 	HWND container = nullptr, holder = nullptr;
@@ -218,9 +198,7 @@ protected:
 			const bool scalable = !resizable && isPage(v);
 			const auto f = layout::placeInner(area, own, {innerW, innerH}, scalable);
 			SetWindowPos(v, nullptr, pixels(f.x), pixels(f.y), pixels(f.w), pixels(f.h), SWP_NOZORDER | SWP_NOACTIVATE);
-			if (!scalable) continue;
-			if (auto *controller = controllerOf(v)) controller->put_ZoomFactor(f.zoom);
-			else SetTimer(container, kZoomTimer, 50, nullptr); // again once it has started
+			if (scalable) setPageZoom(v, f.zoom);
 		}
 		placing = false;
 	}
@@ -242,7 +220,6 @@ LRESULT CALLBACK WindowClass::proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 	if (auto *editor = reinterpret_cast<WinEditor *>(GetWindowLongPtrW(h, GWLP_USERDATA))) {
 		if (msg == WM_SIZE) editor->containerResized();
 		if (msg == WM_DPICHANGED_AFTERPARENT) editor->scaleChanged();
-		if (msg == WM_TIMER && wp == kZoomTimer) editor->zoomAgain();
 		if (msg == kAskForSize) editor->askForSize(uint32_t(wp), uint32_t(lp));
 	}
 	if (msg == WM_ERASEBKGND) { // the class brush, without flicker from the default handling

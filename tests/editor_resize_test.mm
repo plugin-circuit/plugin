@@ -92,9 +92,9 @@ const clap_host_params hostParams{
 	},
 };
 
-// the hosted plugin's page: the WKWebView showing a webview-gui: URL (ours shows choc://)
+// the hosted plugin's page: the WKWebView showing a wclap: URL (ours shows choc://)
 static WKWebView *findPluginWeb(NSView *v) {
-	if ([v isKindOfClass:[WKWebView class]] && [((WKWebView *)v).URL.scheme isEqualToString:@"webview-gui"]) return (WKWebView *)v;
+	if ([v isKindOfClass:[WKWebView class]] && [((WKWebView *)v).URL.scheme isEqualToString:@"wclap"]) return (WKWebView *)v;
 	for (NSView *c in v.subviews)
 		if (WKWebView *w = findPluginWeb(c)) return w;
 	return nil;
@@ -124,7 +124,12 @@ static void clickInPluginPage(NSWindow *window, const std::string &elementId) {
 // Scheduled in the modal panel run loop mode too: a modal dialog runs its own loop.
 static void watchModals() {
 	NSTimer *t = [NSTimer timerWithTimeInterval:0.3 repeats:YES block:^(NSTimer *) {
-		NSWindow *m = NSApp.modalWindow;
+		NSWindow *m = NSApp.modalWindow, *over = nil; // over: the window m is a sheet of
+		for (NSWindow *w in NSApp.windows) { // the hosted page's dialogs don't block the app: a panel, a sheet
+			if (m) break;
+			if (w.attachedSheet) m = w.attachedSheet, over = w;
+			else if (w.visible && [w isKindOfClass:[NSSavePanel class]]) m = w;
+		}
 		if (!m) return;
 		static NSWindow *logged = nil;
 		if (m != logged) {
@@ -137,6 +142,7 @@ static void watchModals() {
 		// save panel to a folder isn't reliable and would write into the user's last folder). PLUGINCIRCUIT_TEST_ACCEPT=1:
 		// alerts get their first button (OK), so confirm() and prompt() answers can be checked; otherwise they're aborted.
 		if ([m isKindOfClass:[NSSavePanel class]]) [(NSSavePanel *)m cancel:nil]; // NSOpenPanel is a save panel too
+		else if (over) [over endSheet:m returnCode:std::getenv("PLUGINCIRCUIT_TEST_ACCEPT") ? NSAlertFirstButtonReturn : NSModalResponseAbort];
 		else if (std::getenv("PLUGINCIRCUIT_TEST_ACCEPT")) [NSApp stopModalWithCode:NSAlertFirstButtonReturn];
 		else [NSApp abortModal];
 	}];
@@ -267,7 +273,7 @@ int main(int argc, char **argv) {
 		clap_window cw{CLAP_WINDOW_API_COCOA, {.cocoa = (__bridge void *)window.contentView}};
 		if (!gui->set_parent(plugin, &cw)) { std::printf("set_parent failed\n"); return 1; }
 		gui->show(plugin);
-		[window orderFrontRegardless];
+		if (!std::getenv("PLUGINCIRCUIT_TEST_INVISIBLE")) [window orderFrontRegardless]; // not with clicks: their dialogs show
 		if (interactive) {
 			[NSApp activateIgnoringOtherApps:YES];
 			[window makeKeyAndOrderFront:nil];

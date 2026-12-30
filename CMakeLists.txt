@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # RtAudio's option of this name defaults to ON and stays in the cache: configuring a second time linked the plugins to a
-# libwebview-gui.dylib that only exists in the build folder
+# library of the bridge's that only exists in the build folder
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Everything goes into the plugins themselves" FORCE)
 # Windows: the static MSVC runtime everywhere, as clap-wrapper uses for its own targets (one runtime per binary, and the
 # plugin needs no Visual C++ redistributable on the user's machine)
@@ -84,8 +84,8 @@ endif()
 # --- wclap-bridge (Wasmtime-based WCLAP -> native CLAP) -------------------------------
 set(WCLAP_BRIDGE_TAG 458a3c675dd1b5e49ab1291f56bb97ac3096d0f7)
 FetchContent_Declare(wclap-bridge
-	# Our fork: upstream WebCLAP/wclap-bridge plus our fixes, one commit each, on the plugin-circuit branch (its
-	# webview-gui submodule points at our webview-gui fork). See docs/UPSTREAM.md.
+	# Our fork: upstream WebCLAP/wclap-bridge plus our fixes, one commit each, on the plugin-circuit branch.
+	# See docs/UPSTREAM.md.
 	GIT_REPOSITORY https://github.com/plugin-circuit/wclap-bridge
 	GIT_TAG ${WCLAP_BRIDGE_TAG}
 	GIT_SUBMODULES_RECURSE ON

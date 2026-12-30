@@ -67,6 +67,33 @@ void whileLoading(Sessions &sessions) {
 		CHECK(track.save() == state, "compiling");
 		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
 	}
+	{ // handed over by another thread (an AU), while the main thread is busy: it isn't even loading yet
+		sessions.cache(sessions.gain);
+		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "0");
+		Track track("fx");
+		std::vector<uint8_t> saved;
+		std::thread([&] {
+			track.load(state);
+			saved = track.save();
+		}).join();
+		CHECK(saved == state && track.save() == state, "handed over");
+		track.start();
+		CHECK(track.pump(10, [&] { return playsGain(track); }));
+		// and saved there all the time while the main thread loads and swaps
+		std::atomic<bool> done{false};
+		std::atomic<int> lost{0};
+		std::thread saver([&] {
+			while (!done) lost += track.savedPlugin().empty();
+		});
+		for (int i = 0; i < 6; ++i) {
+			track.load(fullState(i % 2 ? sessions.gain : sessions.sine, kGainDb));
+			track.pump(0.2, [] { return false; });
+		}
+		done = true;
+		saver.join();
+		CHECK(lost == 0, "%d sessions without a plugin", lost.load());
+		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
+	}
 	{ // saved, closed, opened: the same as if it had never been closed
 		sessions.slow(sessions.gain, 1);
 		std::vector<uint8_t> saved;

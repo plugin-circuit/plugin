@@ -6,14 +6,19 @@
 //  - The audio thread try-locks `innerLock_` per block (never blocks); if the main thread holds it
 //    for a swap, that block passes audio through. start/stop_processing of the inner plugin always
 //    happen on the audio thread (`audioStarted_`), except when the outer plugin isn't processing.
-//  - Loading (fetch metadata, download, verify, extract, compile wasm) runs on a worker thread;
-//    creating/activating the inner plugin happens back on the main thread.
+//  - A load goes from the main thread to a loader thread of its own and back:
+//      none --startLoad()--> running (load_; the loader thread owns load_->job: fetch, download, verify, extract, compile)
+//           --the thread ends--> done --housekeeping()--> finishLoad(): create, activate, apply the state, swapIn() --> none
+//    The newest state or patch wins: it calls dropLoad() first, whatever it needs itself (a load, the plugin that is
+//    there, none). A dropped load's result is never used; droppedLoads_ keeps it until its thread has ended.
+//    A session saved while it runs holds LoadJob::saveAs, and missingState_ after it failed: what was asked for, unchanged.
+//  - Only the main thread applies states, swaps, frees plugins and touches the editor. clap-wrapper's AU passes on
+//    calls from other threads: a state is handed over (handedState_) and waited for; saving and (de)activating hold
+//    `mainWork_` (DawCall), which keeps the main thread's own work away.
 //  - A bounce must not start without the plugin. A session's state waits for its load when nothing has to be downloaded
-//    (kOpenWait at most: a module that isn't in the compile cache can take minutes). In offline mode (clap.render) every
-//    main-thread call that can meet a running load finishes it (kRenderWait), as the main thread may be blocked while
-//    the DAW renders; process() waits meanwhile, until the plugin is swapped in. Never in realtime mode.
-//  - AUs may be given their state on another thread than the main one: `mainWork_` keeps the main thread's own work
-//    away meanwhile.
+//    (openWait: a module that isn't in the compile cache can take minutes). In offline mode (clap.render) every
+//    main-thread call that can meet a running load finishes it (renderWait), as the main thread may be blocked while
+//    the DAW renders; process() waits meanwhile, until the plugin is swapped in, and for a swap. Never in realtime mode.
 #include "api/SettingsSchema.h"
 #include "core/BridgeLog.h"
 #include "core/Catalog.h"
@@ -21,6 +26,7 @@
 #include "core/PackageCache.h"
 #include "core/ParamTable.h"
 #include "plugin/Gestures.h"
+#include "plugin/LoadWait.h"
 #include "plugin/Macros.h"
 #include "plugin/Notes.h"
 #include "plugin/StateCodec.h"
@@ -42,6 +48,10 @@
 #include <optional>
 #include <thread>
 #include <unordered_map>
+
+#if defined(__APPLE__)
+#	include <pthread.h>
+#endif
 
 namespace plugincircuit {
 
@@ -100,7 +110,12 @@ public:
 	// A WCLAP's request_resize from a non-main thread, handed to the editor's main-thread tick: (w << 32 | h), 0 = none.
 	// Kept here, not in the Editor, which the main thread may destroy meanwhile.
 	std::atomic<uint64_t> pendingInnerResize{0};
-	bool isMainThread() const { return std::this_thread::get_id() == mainThreadId_; }
+	bool isMainThread() const {
+#if defined(__APPLE__)
+		if (pthread_main_np()) return true; // also if the DAW created us on another one
+#endif
+		return std::this_thread::get_id() == mainThreadId_;
+	}
 	double sampleRate() const { return sampleRate_; }
 	InnerPlugin *innerForGui(); // main thread: the current inner plugin, or nullptr
 	std::string currentPackageSha() const { return current_ ? current_->meta.sha256 : std::string(); } // main thread
@@ -134,6 +149,29 @@ private:
 		std::string error;
 		bool missing = false; // the plugin can't be fetched: keep its state
 		bool denied = false;  // for want of a valid invite
+		// main thread: what a session saved meanwhile holds; the state above, or a plugin just picked. Goes with the load.
+		std::shared_ptr<const HostState> saveAs;
+	};
+
+	struct Load {
+		LoadJob job;                      // the loader thread's until `done`, then the main thread's
+		std::atomic<bool> dropped{false}; // the main thread tells the loader: nobody wants it any more
+		Awaited done;
+		std::thread thread;
+		bool reportedLate = false;        // main thread
+	};
+	struct HandedState {
+		HostState state;
+		Awaited applied;
+	};
+	// Around the DAW's calls that an AU may get on any thread. The main thread doesn't wait for one: it comes again.
+	struct DawCall {
+		explicit DawCall(PluginCircuitPlugin &p) : plugin(p) { plugin.mainWork_.lock(); }
+		~DawCall() {
+			plugin.mainWork_.unlock();
+			if (!plugin.isMainThread()) plugin.host_->request_callback(plugin.host_);
+		}
+		PluginCircuitPlugin &plugin;
 	};
 
 	struct UiEvent {
@@ -173,13 +211,16 @@ private:
 	void stopEditorTimer();
 
 	// internals
-	void startLoad(LoadJob job); // while another load runs: afterwards, if it's a session's or a patch (the newest)
-	void runLoad(LoadJob job);
-	void loadDone(std::unique_ptr<LoadJob> job); // the loader thread's last step
-	using Clock = std::chrono::steady_clock;
-	bool waitForLoad(Clock::time_point until); // main thread: finishes what loads; false if it still does
-	void waitForLoadToRender();                // main thread, offline mode
-	void waitInProcess();                      // the thread that renders, offline mode
+	void applyState(HostState newest);  // main thread
+	void takeHandedState();             // main thread: applies what another one left
+	void dropHandedState();
+	void startLoad(LoadJob job);        // main thread: instead of a running one; a plugin picked by hand doesn't replace it
+	void dropLoad();                    // main thread
+	void runLoad(Load &load);           // the loader thread
+	void loaderStatus(const Load &load, Status s, const std::string &message); // the loader thread: unless it's dropped
+	bool waitForLoad(LoadWait &limit);  // main thread: finishes what loads; false if it still does
+	void waitForLoadToRender();         // main thread, offline mode
+	void waitInProcess();               // the thread that renders, offline mode
 	void latencyMayHaveChanged();
 	void finishLoad(std::unique_ptr<LoadJob> job);
 	void swapIn(std::unique_ptr<Slot> slot);
@@ -245,9 +286,8 @@ private:
 	Slot *audioStarted_ = nullptr; // audio thread only (under lock)
 	std::unique_ptr<Slot> owned_;  // owns current_
 	std::vector<std::unique_ptr<Slot>> retiredSlots_;
-	// What a session keeps of a plugin that isn't there: saved back unchanged. Main thread, under mainWork_.
-	std::shared_ptr<const HostState> wantedState_;  // asked for and still loading
-	std::shared_ptr<const HostState> missingState_; // it couldn't load
+	// What a session keeps of a plugin that couldn't load: saved back unchanged. Main thread, under mainWork_.
+	std::shared_ptr<const HostState> missingState_;
 
 	// the Build view, main thread
 	PatchState patch_;            // source, name and module: what was compiled last and loaded
@@ -407,20 +447,16 @@ private:
 	Gestures gestures_; // who owns which parameter; only the thread that processes touches it
 
 	// loading
-	std::thread loadThread_;
-	std::mutex jobMutex_;
-	std::condition_variable jobDone_;
-	std::unique_ptr<LoadJob> finishedJob_;
-	std::optional<LoadJob> nextJob_;    // main thread: asked for while another load ran, the newest
-	std::atomic<bool> unwanted_{false}; // the load that runs belongs to a state that was replaced: dropped when it ends
-	std::atomic<bool> loading_{false};  // until the plugin is swapped in, or failed
-	std::atomic<bool> finishing_{false};    // inside finishLoad(), whose calls to the DAW may come back to us
-	std::atomic<bool> restartAsked_{false}; // by the plugin meanwhile
-	bool loadOnInvite_ = false;         // main thread: missingState_ only waits for a valid invite
-	bool overdue_ = false;              // main thread: this load took longer than kOpenWait
-	std::recursive_mutex mainWork_;     // held while a state or the offline mode waits for a load
-	std::atomic<bool> offline_{false};  // clap.render: the DAW isn't playing in real time
-	std::atomic<int64_t> renderDeadline_{0}; // Clock ticks: until when this load holds up an offline render, 0 not asked
+	std::unique_ptr<Load> load_;                      // main thread: the one that is wanted
+	std::vector<std::unique_ptr<Load>> droppedLoads_; // main thread: until their threads have ended
+	std::mutex loaderStatusMutex_;                    // Load::dropped against the status a loader reports
+	std::mutex handedMutex_;
+	std::shared_ptr<HandedState> handedState_;        // under handedMutex_: the newest state, from another thread
+	std::atomic<bool> finishing_{false};  // inside finishLoad(), whose calls to the DAW may come back to us
+	HeldCall restart_;                    // clap_host.request_restart, held back meanwhile
+	std::recursive_mutex mainWork_;       // the main thread's work, or a DawCall
+	std::atomic<bool> offline_{false};    // clap.render: the DAW isn't playing in real time
+	bool loadOnInvite_ = false;           // main thread: missingState_ only waits for a valid invite
 	std::atomic<bool> holdRender_{false}; // offline: process() waits, as the main thread is finishing a load
 	std::atomic<int> status_{(int)Status::Empty};
 	std::atomic<double> downloadProgress_{0};

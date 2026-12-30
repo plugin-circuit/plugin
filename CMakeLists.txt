@@ -421,7 +421,7 @@ if (WASM_CLANG_EXECUTABLE AND WASM_LD_EXECUTABLE)
 		target_link_libraries(plugincircuit-offline-render-test PRIVATE plugincircuit-core)
 		add_dependencies(plugincircuit-offline-render-test test-wclaps PluginCircuit_clap)
 		add_test(NAME offline-render COMMAND plugincircuit-offline-render-test ${PLUGINCIRCUIT_CLAP_UNDER_TEST} ${TEST_WCLAPS_DIR}/dist)
-		set_tests_properties(offline-render PROPERTIES TIMEOUT 120)
+		set_tests_properties(offline-render PROPERTIES TIMEOUT 240)
 		# a session saved while its plugin loads, or couldn't load, keeps it
 		add_executable(plugincircuit-session-save-test tests/session_save_test.cpp src/plugin/StateCodec.cpp src/plugin/Macros.cpp)
 		target_include_directories(plugincircuit-session-save-test PRIVATE src)

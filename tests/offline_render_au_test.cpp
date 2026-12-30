@@ -13,6 +13,7 @@ struct Unit {
 	AudioUnit unit = nullptr;
 	bool synth;
 	std::atomic<int> latencyChanges{0};
+	double position = 0;
 
 	Unit(void *library, bool isSynth) : synth(isSynth) {
 		static std::map<bool, AudioComponent> components;
@@ -61,6 +62,7 @@ struct Unit {
 		buffers.list.mBuffers[0] = {1, kFrames * sizeof(float), left.data()};
 		buffers.list.mBuffers[1] = {1, kFrames * sizeof(float), right.data()};
 		AudioTimeStamp time{};
+		time.mSampleTime = position += kFrames; // the same time again gets the same block again
 		time.mFlags = kAudioTimeStampSampleTimeValid;
 		AudioUnitRenderActionFlags flags = 0;
 		std::pair<float, float> r;
@@ -98,10 +100,36 @@ int main(int argc, char **argv) {
 		late.latencyChanges = 0;
 		late.load(sessions.state(sessions.latency, 0));
 		CHECK(late.latencyChanges > 0 && late.latency() > 0, "the DAW hears of the latency: %d changes, %f s", late.latencyChanges.load(), late.latency());
-		// Logic calls some of the AU's functions on other threads than the main one: a state, too, may come from there
+		// Logic calls some of the AU's functions on other threads than the main one: a state, too, may come from there. The
+		// main thread applies it, and goes on using the AU meanwhile (for ThreadSanitizer).
 		Unit elsewhere(library, false);
-		std::thread([&] { elsewhere.load(sessions.state(sessions.gain, kGainDb)); }).join();
-		CHECK(near(elsewhere.render().first, kGained), "loaded on another thread");
+		int wrong = 0;
+		std::atomic<bool> done{false};
+		std::thread loader([&] {
+			for (int i = 0; i < 31; ++i) {
+				elsewhere.load(i % 2 ? sessions.state(sessions.latency, 0) : sessions.state(sessions.gain, kGainDb));
+				if (i % 2 == 0 && !near(elsewhere.render().first, kGained)) ++wrong;
+			}
+			done = true;
+		});
+		while (!done) {
+			CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+			elsewhere.latency();
+		}
+		loader.join();
+		CHECK(wrong == 0, "loaded on another thread: %d times without it", wrong);
+		// a main thread that waits for that other one: held up once, not for each AU, and the plugins come afterwards
+		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "500");
+		Unit blocked(library, false), blockedToo(library, false);
+		const auto t = TestClock::now();
+		std::thread([&] {
+			for (auto *u : {&blocked, &blockedToo}) u->load(sessions.state(sessions.gain, kGainDb));
+		}).join();
+		CHECK(secondsSince(t) < 0.9, "%.2f s", secondsSince(t));
+		setEnv("PLUGINCIRCUIT_OPEN_WAIT_MS", "");
+		for (int i = 0; i < 500 && !(near(blocked.render().first, kGained) && near(blockedToo.render().first, kGained)); ++i)
+			CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+		CHECK(near(blocked.render().first, kGained) && near(blockedToo.render().first, kGained), "loaded while the main thread waited");
 	}
 	std::printf(failures ? "%d failure(s)\n" : "PASS\n", failures);
 	std::fflush(stdout);

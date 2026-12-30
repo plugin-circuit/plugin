@@ -7,6 +7,7 @@
 #include "core/Util.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,21 @@ public:
 
 	private:
 		intptr_t fd_ = -1; // a file descriptor, or a Windows HANDLE
+	};
+
+	// Held while a package is downloaded: one at a time for each package, in all processes, as they share the partial
+	// file. The constructor waits as long as goOn() returns true. The lock files stay: they are empty.
+	class Downloading {
+	public:
+		Downloading(const std::string &sha256, const std::function<bool()> &goOn);
+		~Downloading();
+		bool gaveUp() const { return gaveUp_; }
+		Downloading(const Downloading &) = delete;
+		Downloading &operator=(const Downloading &) = delete;
+
+	private:
+		intptr_t fd_;
+		bool gaveUp_ = false;
 	};
 };
 

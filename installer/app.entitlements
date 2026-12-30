@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Wasmtime writes the plugins' machine code to ordinary memory and makes it executable with mprotect, not with
+	     MAP_JIT: allow-jit isn't enough. DAWs bring this themselves; a plugin has no entitlements of its own. -->
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+	<!-- the apps' audio input -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

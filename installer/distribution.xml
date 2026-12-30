@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+	<title>Plugin Circuit @VERSION@</title>
+	<options customize="always" require-scripts="false" hostArchitectures="arm64" rootVolumeOnly="true"/>
+	<domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+	<volume-check><allowed-os-versions><os-version min="@MINIMUM@"/></allowed-os-versions></volume-check>
+	<welcome file="welcome.html" mime-type="text/html"/>
+	<conclusion file="conclusion.html" mime-type="text/html"/>
+	<choices-outline>
+		<line choice="clap"/>
+		<line choice="vst3"/>
+		<line choice="au"/>
+		<line choice="apps"/>
+		<line choice="support"/>
+	</choices-outline>
+	<choice id="clap" title="CLAP" description="For Bitwig Studio, REAPER and others."><pkg-ref id="studio.plugincircuit.pkg.clap"/></choice>
+	<choice id="vst3" title="VST3" description="For Ableton Live, Cubase, REAPER and others."><pkg-ref id="studio.plugincircuit.pkg.vst3"/></choice>
+	<choice id="au" title="Audio Unit" description="For Logic Pro, GarageBand, Ableton Live and others."><pkg-ref id="studio.plugincircuit.pkg.au"/></choice>
+	<choice id="apps" title="Apps" description="Plugin Circuit and Plugin Circuit FX: play without a DAW."><pkg-ref id="studio.plugincircuit.pkg.apps"/></choice>
+	<choice id="support" title="Uninstaller and licences" enabled="false" description="In /Library/Application Support/Plugin Circuit."><pkg-ref id="studio.plugincircuit.pkg.support"/></choice>
+	<pkg-ref id="studio.plugincircuit.pkg.clap" version="@VERSION@">clap.pkg</pkg-ref>
+	<pkg-ref id="studio.plugincircuit.pkg.vst3" version="@VERSION@">vst3.pkg</pkg-ref>
+	<pkg-ref id="studio.plugincircuit.pkg.au" version="@VERSION@">au.pkg</pkg-ref>
+	<pkg-ref id="studio.plugincircuit.pkg.apps" version="@VERSION@">apps.pkg</pkg-ref>
+	<pkg-ref id="studio.plugincircuit.pkg.support" version="@VERSION@">support.pkg</pkg-ref>
+</installer-gui-script>

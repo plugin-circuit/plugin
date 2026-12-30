@@ -1,0 +1,41 @@
+name: installer
+
+# The Mac installer (installer/build.sh), by hand only. Ad-hoc signed: for tests. A package for testers is signed and
+# notarized on a machine that has the certificates, with the script's options.
+# This repository is public: whoever has a GitHub account can download the result.
+
+on:
+  workflow_dispatch:
+    inputs:
+      store:
+        description: "The store's address (https://...)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS-arm64
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: plugin-circuit/ci-actions/setup-build-tools@v0.1.2
+        with:
+          LLVM: "true" # the test WCLAP
+      - uses: plugin-circuit/ci-actions/cache-deps@v0.1.2
+      - name: build the installer
+        env:
+          STORE: ${{ inputs.store }}
+        run: installer/build.sh --store "$STORE" --build build
+      - name: hardened runtime
+        run: |
+          cmake --build build --target plugincircuit-smoke test-wclaps
+          installer/check_jit.sh build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PluginCircuit-mac-arm64
+          path: build/installer/
+          retention-days: 14

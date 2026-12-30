@@ -1,0 +1,36 @@
+# The Mac installer
+
+`installer/build.sh --store https://store.example` builds the release for Apple Silicon and makes
+`build-release/installer/PluginCircuit-<version>-mac-arm64.pkg` (CLAP, VST3, Audio Unit and the two apps, each to choose;
+an uninstaller and the licences always) and a zip with the debug symbols: keep it, crash reports can't be read without.
+The version is `project(... VERSION)` in `CMakeLists.txt`. `installer/check.sh` unpacks the package and checks it, without
+installing it. The workflow `installer` does the same on GitHub, started by hand, ad-hoc signed.
+
+## Signing
+
+Without options everything is ad-hoc signed: macOS refuses such a package after a download. For testers:
+
+```
+xcrun notarytool store-credentials <profile>        # once
+installer/build.sh --store https://... --identity "Developer ID Application: ..." \
+  --installer-identity "Developer ID Installer: ..." --notary-profile <profile>
+```
+
+Entitlements (`installer/app.entitlements`) count for the apps only. A plugin runs with the DAW's: Wasmtime needs
+`allow-unsigned-executable-memory` there (it uses `mprotect`, not `MAP_JIT`), which Ableton Live 12, Bitwig Studio, REAPER
+and macOS's own host for Audio Units have. The web view needs none: its code runs in WebKit's processes. The apps load no
+foreign library, so library validation stays on. `installer/check_jit.sh` tests them on a Mac with System Integrity
+Protection.
+
+## Licences
+
+`installer/licences.py` collects the texts, and the build stops if one is missing. `installer/wasmtime_licences.py` lists
+Wasmtime's Rust crates; run it again for another version.
+
+- **webview-gui states no licence.** No package goes to others while it is in there. `licences.py` warns about it.
+- The plugin is under AGPL-3.0, and so are Breadboard and tanh-net. Whoever gets the package has to be able to get the
+  source of exactly this version, and may pass both on. `Licences/Read me.txt` names the commits.
+- The VST 3 SDK (3.7.6, from clap-wrapper) is used under GPL-3.0, which goes with the AGPL. A closed-source edition would
+  need Steinberg's agreement.
+- The Faust compiler is LGPL-2.1: its files are apart, unchanged and replaceable, with the text and the address of the source.
+- Everything else is permissive (MIT, ISC, BSL-1.0, BSD, Apache-2.0, Zlib, Unicode). No fonts are included.

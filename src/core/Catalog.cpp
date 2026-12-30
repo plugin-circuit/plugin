@@ -4,6 +4,8 @@
 
 #include <choc/text/choc_JSON.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <random>
 
@@ -129,15 +131,28 @@ fs::path Catalog::ensurePackage(const std::string &sha256, const HttpProgress &p
 	std::error_code ec;
 	auto partial = Paths::packages() / ".downloads" / (sha256 + ".part");
 	fs::create_directories(partial.parent_path(), ec);
-	const PackageCache::Downloading turn(sha256, [&] { return !progress || progress(0, 0); });
-	if (turn.gaveUp()) {
+	using Clock = std::chrono::steady_clock;
+	const char *ms = std::getenv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS"); // tests set it
+	const auto patience = std::chrono::milliseconds(ms ? std::atoi(ms) : 30000);
+	auto since = Clock::now();
+	uintmax_t size = 0;
+	bool cancelled = false;
+	const PackageCache::Downloading turn(sha256, [&] {
+		cancelled = progress && !progress(0, 0);
+		std::error_code none;
+		if (const auto now = fs::file_size(partial, none); now != size) size = now, since = Clock::now();
+		return !cancelled && Clock::now() - since < patience;
+	});
+	if (cancelled) {
 		error = "cancelled";
 		return {};
 	}
+	if (turn.gaveUp()) partial += "." + randomSuffix(); // whoever downloads it hangs, or is suspended: on our own
 	if (auto cached = cachedPackage(sha256); !cached.empty()) return cached; // somebody else had it downloaded
 	auto res = httpDownload(Paths::apiBase() + "/v1/bundles/" + sha256, partial, progress, 600);
 	if (!res.ok()) {
 		error = res.error.empty() ? "download HTTP " + std::to_string(res.status) : res.error;
+		if (turn.gaveUp()) fs::remove(partial, ec);
 		return {};
 	}
 	auto actual = sha256HexOfFile(partial);

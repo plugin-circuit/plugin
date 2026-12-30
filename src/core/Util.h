@@ -39,7 +39,8 @@ struct HttpResult {
 	bool ok() const { return error.empty() && status >= 200 && status < 300; }
 	std::string text() const { return {body.begin(), body.end()}; }
 };
-// progress(received, total) is called on a worker thread; return false to cancel. total may be 0 (unknown).
+// progress(received, total) is called on worker threads, also while nothing arrives; return false to cancel. total may
+// be 0 (unknown).
 using HttpProgress = std::function<bool(uint64_t received, uint64_t total)>;
 // Small resources (JSON) into memory.
 HttpResult httpGetString(const std::string &url, long timeoutSeconds = 15);

@@ -657,7 +657,9 @@ bool PluginCircuitPlugin::paramsGetValue(clap_id id, double *value) const {
 bool PluginCircuitPlugin::paramsValueToText(clap_id id, double value, char *display, uint32_t size) const {
 	if (id >= kNumMacros) return false;
 	// The plugin formats it. While another thread loads one, the DAW gets the number; it asks again after the load's rescan.
-	if (std::unique_lock work(mainWork_, std::chrono::milliseconds(50)); work) {
+	std::unique_lock work(mainWork_, std::chrono::milliseconds(noText_ ? 0 : 50)); // a DAW may ask for all 64 in a row
+	noText_ = !work;
+	if (work) {
 		const auto &targets = macros_.load(std::memory_order_acquire)->macros[id].targets;
 		const bool one = targets.size() == 1 && current_;
 		if (one) {
@@ -712,7 +714,7 @@ void PluginCircuitPlugin::WorkMutex::unlock() {
 		if (latency) plugin_.readLatency();
 		restart = std::exchange(plugin_.askRestart_, false);
 	}
-	--depth_;
+	if (--depth_ == 0) owner_.store({}, std::memory_order_relaxed);
 	mutex_.unlock();
 	if (latency) plugin_.latencyMayHaveChanged();
 	if (restart) plugin_.host_->request_restart(plugin_.host_);
@@ -880,6 +882,8 @@ void PluginCircuitPlugin::applyState(HostState newest) {
 	std::lock_guard work(mainWork_);
 	auto *state = &newest;
 	dropLoad(); // it belongs to the state before this one
+	missed_ = false; // so do these values
+	for (auto &v : missedMacros_) v = kNotMissed;
 	setInstance(state->instance); // ours, whatever happens to the plugin
 	const bool samePatch = patchLoaded() && state->patch.module && patch_.module && *state->patch.module == *patch_.module;
 	patch_ = state->patch;
@@ -1158,7 +1162,9 @@ InnerHostCallbacks PluginCircuitPlugin::makeInnerCallbacks() {
 	InnerHostCallbacks cb;
 	cb.requestCallback = [this] { host_->request_callback(host_); };
 	cb.requestRestart = [this] {
-		if (restart_.ask()) host_->request_restart(host_);
+		if (!restart_.ask()) return;
+		if (mainWork_.heldHere()) askRestart_ = true; // its unlock says so
+		else host_->request_restart(host_);
 	};
 	cb.requestProcess = [this] { host_->request_process(host_); };
 	cb.paramsRescan = [this](clap_param_rescan_flags flags) {
@@ -1314,11 +1320,12 @@ void PluginCircuitPlugin::swapIn(std::unique_ptr<Slot> slot) {
 	if (editor_) editor_->innerWillChange();
 	Slot *old = current_;
 	missingState_.reset();
+	const uint32_t latency = slot->inner->latency(); // the plugin takes its time: not while process() goes without it
 	lockInner();
 	current_ = slot.get();
 	loadedAt_ = std::chrono::steady_clock::now().time_since_epoch().count();
 	changed_ = false;
-	readLatency();
+	latency_ = latency;
 	if (!processing_ && audioStarted_ == old && old && old->started) { // nobody will stop it on the audio thread
 		old->inner->stopProcessing();
 		old->started = false;

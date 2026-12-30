@@ -470,18 +470,26 @@ void meanwhile(Sessions &sessions) {
 		track.load(plugincircuit::encodeState(mapped));
 		track.start();
 		CHECK(track.plays(track.bounceOne()));
+		const auto saved = track.save();
 		const auto *params = track.extension<clap_plugin_params>(CLAP_EXT_PARAMS);
-		whileSaving(track, [&] {
+		const auto flush = [&] {
 			clap_event_param_value value{{sizeof(value), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, 0, nullptr, -1, -1, -1, -1, 0.25};
 			clap_input_events in{&value, [](const clap_input_events *) { return 1u; },
 			                     [](const clap_input_events *l, uint32_t) { return static_cast<const clap_event_header *>(l->ctx); }};
 			clap_output_events out{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
 			params->flush(track.plugin, &in, &out);
-		});
+		};
+		whileSaving(track, flush);
 		const auto b = track.bounceOne();
 		double now = -1;
 		params->get_value(track.plugin, 0, &now);
 		CHECK(near(float(now), 0.25f) && !near(b.first, kGained), "flushed while another thread saves: %f, plays %f", now, b.first);
+		// but a state loaded after it counts
+		whileSaving(track, flush);
+		track.load(saved);
+		const auto after = track.bounceOne();
+		params->get_value(track.plugin, 0, &now);
+		CHECK(near(float(now), float(mapped.macroValues[0])) && near(after.first, kGained), "a state after the flush: %f, plays %f", now, after.first);
 	}
 	{ // a DAW whose restart request waits for its main thread, which calls us
 		Track track("fx");
@@ -500,6 +508,28 @@ void meanwhile(Sessions &sessions) {
 		track.onRestart = nullptr;
 		CHECK(!gaveUp, "the main thread's save waits for the restart request");
 	}
+	{ // the same, asked for by the plugin itself while it gets a state
+		sessions.cache(sessions.broken);
+		std::string error;
+		auto state = *plugincircuit::decodeState(sessions.state(sessions.broken, 0), error);
+		state.innerState = {1};
+		const auto bytes = plugincircuit::encodeState(state);
+		Track track("fx");
+		track.load(bytes);
+		track.start();
+		std::atomic<bool> asked{false}, saved{false}, gaveUp{false};
+		track.onRestart = [&] {
+			asked = true;
+			for (const auto t = TestClock::now(); !saved && !gaveUp; std::this_thread::yield()) gaveUp = secondsSince(t) > 3;
+		};
+		std::thread worker([&] { track.load(bytes); });
+		for (const auto t = TestClock::now(); !asked && secondsSince(t) < 5;) std::this_thread::yield();
+		track.savedPlugin();
+		saved = true;
+		worker.join();
+		track.onRestart = nullptr;
+		CHECK(asked && !gaveUp, "asked for %d; the save waits for the plugin's restart request", asked.load());
+	}
 	{
 		sessions.slow(sessions.latency, kSlow);
 		Track track("fx");
@@ -511,7 +541,8 @@ void meanwhile(Sessions &sessions) {
 		char text[64];
 		const auto t = TestClock::now();
 		CHECK(params->get_info(track.plugin, 0, &info) && params->value_to_text(track.plugin, 0, 0.5, text, sizeof(text)));
-		CHECK(secondsSince(t) < 0.3, "a parameter's info and text took %.2f s", secondsSince(t));
+		for (uint32_t i = 0, n = params->count(track.plugin); i < n; ++i) CHECK(params->value_to_text(track.plugin, i, 0.5, text, sizeof(text)));
+		CHECK(secondsSince(t) < 0.3, "a parameter's info and all texts took %.2f s", secondsSince(t));
 		worker.join();
 	}
 }

@@ -8,6 +8,10 @@ in upstream code are listed in `UPSTREAM.md`.
 [TESTERS.md](TESTERS.md) is the testers' guide, [INSTALLER.md](INSTALLER.md) how the package is made.
 
 - **webview-gui states no licence** (INSTALLER.md): no package goes out while it is in there.
+- **Values turned in the DAW don't replace settings a session keeps** (a plugin that didn't take them, or was started with
+  default settings after it stopped): we can't tell a hand from automation. Turning something in our window does.
+- **Undo in the DAW while a plugin plays** doesn't reach a plugin that has no state of its own, only parameters: the
+  snapshot is applied only while it isn't processing (`applyHostState()`).
 - **Publishing sends no invite.** The Build view's upload is the breadboard repo's own, so with a store that wants an
   invite the dialog says that uploads are closed (`Invite::uploads()`). It needs the header, once testers may upload.
 - **The hardened runtime is untested where it counts.** `installer/check_jit.sh` needs a Mac with System Integrity

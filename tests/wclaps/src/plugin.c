@@ -3,7 +3,7 @@
 //   -DTEST_LOOKAHEAD     stereo effect delaying audio by 128 samples but reporting latency 0 (deliberately wrong)
 //   -DTEST_LATENCY       the same, reporting its 128 samples
 //   -DTEST_SINE          instrument, sample-accurate polyphonic sines with a 5 ms attack
-//   -DTEST_BROKEN_STATE  stereo effect whose state load always fails
+//   -DTEST_BROKEN_STATE  stereo effect whose state load asks for a restart and always fails
 //   -DTEST_PARAM_EVENTS  instrument that changes its own parameter like a GUI does (for host tests): note-on key 60
 //                        sets Level to -6 dB and reports it (gesture begin, value, gesture end as output events);
 //                        key 61 sets it to -30 dB without reporting; key 62 traps; its page's "set gain" reports
@@ -412,6 +412,9 @@ static bool state_save(const clap_plugin_t *p, const clap_ostream_t *os) {
 }
 
 static bool state_load(const clap_plugin_t *p, const clap_istream_t *is) {
+#if STATE_LOAD_FAILS
+	self(p)->host->request_restart(self(p)->host); // some do; a host mustn't pass it on while it holds a lock
+#endif
 	struct { uint32_t magic, pad; double value; } blob;
 	if (!readAll(is, &blob, sizeof(blob)) || blob.magic != STATE_MAGIC) return false;
 #if STATE_LOAD_FAILS

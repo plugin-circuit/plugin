@@ -192,15 +192,21 @@ private:
 	class WorkMutex {
 	public:
 		explicit WorkMutex(PluginCircuitPlugin &p) : plugin_(p) {}
-		void lock() { mutex_.lock(), ++depth_; }
-		bool try_lock() { return mutex_.try_lock() && ++depth_; }
-		bool try_lock_for(std::chrono::milliseconds time) { return mutex_.try_lock_for(time) && ++depth_; }
+		void lock() { mutex_.lock(), entered(); }
+		bool try_lock() { return mutex_.try_lock() && entered(); }
+		bool try_lock_for(std::chrono::milliseconds time) { return mutex_.try_lock_for(time) && entered(); }
 		void unlock();
+		bool heldHere() const { return owner_.load(std::memory_order_relaxed) == std::this_thread::get_id(); } // any thread, no wait
 
 	private:
 		PluginCircuitPlugin &plugin_;
 		std::recursive_timed_mutex mutex_;
+		bool entered() {
+			owner_.store(std::this_thread::get_id(), std::memory_order_relaxed);
+			return ++depth_;
+		}
 		int depth_ = 0;
+		std::atomic<std::thread::id> owner_{};
 	};
 	// Around the DAW's calls that may come on any thread. The main thread's own work (housekeeping) doesn't wait for one:
 	// it comes again.
@@ -509,6 +515,7 @@ private:
 	HeldCall restart_;                    // clap_host.request_restart, held back meanwhile
 	bool askRestart_ = false;             // under mainWork_: clap_host.request_restart, when that is free
 	mutable WorkMutex mainWork_{*this};   // the main thread's work, or a DawCall
+	mutable std::atomic<bool> noText_{false}; // a parameter's text was waited for in vain: the others don't wait as well
 	std::atomic<bool> offline_{false};    // clap.render: the DAW isn't playing in real time
 	bool loadOnInvite_ = false;           // under mainWork_: missingState_ only waits for a valid invite, or a lockout's end
 	std::atomic<bool> changed_{false};    // since the plugin was loaded

@@ -225,6 +225,64 @@ void onlyChosen(Sessions &sessions) {
 	const auto loaded = decoded(track.save());
 	CHECK(loaded.pluginId == s.pluginId && !loaded.macros.macros[0].targets.empty(), "its parameters are on the macros");
 }
+
+// a plugin that stops can't save any more: the session keeps the last state it had from it, or the one it came with
+void stopped(Sessions &sessions) {
+	sessions.cache(sessions.events);
+	std::vector<uint8_t> saved;
+	{
+		Track track("synth");
+		track.load(Sessions::state(sessions.events, -10));
+		track.start();
+		saved = track.save();
+		const auto before = decoded(saved);
+		CHECK(!before.innerState.empty() && near(float(before.innerParams.at(0)), -10));
+		track.bounceOne(62); // stops
+		track.pump(0.2, [] { return false; });
+		const auto after = decoded(track.save());
+		CHECK(after.innerState == before.innerState && after.innerParams == before.innerParams, "%zu bytes were %zu", after.innerState.size(), before.innerState.size());
+	}
+	Track track("synth");
+	track.load(saved);
+	track.start();
+	track.bounceOne(62);
+	CHECK(track.save() == saved, "not saved in between");
+	track.load(saved);
+	CHECK(track.pump(5, [&] { return track.bounceOne().peak > 0.001f; }), "the DAW sets the state again (undo): it runs again");
+}
+
+// a plugin that doesn't take the session's settings doesn't replace them by its own
+void refused(Sessions &sessions) {
+	sessions.cache(sessions.broken);
+	auto s = decoded(fullState(sessions.broken, -10));
+	s.innerParams.erase(7);
+	const auto state = plugincircuit::encodeState(s);
+	Track track("fx");
+	track.load(state);
+	track.start();
+	CHECK(!track.without(track.bounceOne()), "it runs");
+	CHECK(track.save() == state);
+}
+
+// saved by a later version of ours: given back as it came
+void newer(Sessions &sessions) {
+	sessions.cache(sessions.gain);
+	auto state = fullState(sessions.gain, kGainDb);
+	state[4] = 99;
+	state.insert(state.end(), {7, 7, 7});
+	Track track("fx");
+	const auto playing = Sessions::state(sessions.gain, kGainDb);
+	track.load(playing);
+	track.start();
+	CHECK(track.tryLoad(state) && track.save() == state);
+	track.pump(0.2, [] { return false; });
+	CHECK(track.save() == state && track.without(track.bounceOne()), "nor does the plugin before it stay");
+	track.load(playing);
+	CHECK(playsGain(track) && track.savedPlugin() == sessions.gain.id);
+	std::thread([&] { track.load(state); }).join();
+	CHECK(track.save() == state, "from another thread");
+	CHECK(!track.tryLoad({'P', 'L', 'C', 'I', 99, 0, 0, 0}), "a piece of one");
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -238,6 +296,9 @@ int main(int argc, char **argv) {
 		secondState(sessions);
 		failedLoad(sessions);
 		onlyChosen(sessions);
+		stopped(sessions);
+		refused(sessions);
+		newer(sessions);
 		entry->deinit();
 	}
 	std::printf(failures ? "%d failure(s)\n" : "PASS\n", failures);

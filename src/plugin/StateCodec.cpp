@@ -38,11 +38,12 @@ double num(const choc::value::ValueView &v, const char *key, double fallback = 0
 } // namespace
 
 bool HostState::fresh() const {
-	return innerState.empty() && innerParams.empty() && macros.autoMapped &&
+	return !newer && innerState.empty() && innerParams.empty() && macros.autoMapped &&
 	       std::all_of(macros.macros.begin(), macros.macros.end(), [](const Macro &m) { return m.targets.empty() && m.name.empty(); });
 }
 
 std::vector<uint8_t> encodeState(const HostState &s) {
+	if (s.newer) return *s.newer;
 	auto macros = choc::value::createEmptyArray();
 	for (uint32_t i = 0; i < kNumMacros; ++i) {
 		auto &m = s.macros.macros[i];
@@ -75,6 +76,16 @@ std::vector<uint8_t> encodeState(const HostState &s) {
 	putU32(out, p.module ? (uint32_t)p.module->size() : 0);
 	if (p.module) out.insert(out.end(), p.module->begin(), p.module->end());
 	return out;
+}
+
+std::optional<HostState> newerState(const std::vector<uint8_t> &bytes) {
+	size_t pos = 4;
+	uint32_t version = 0;
+	if (bytes.size() < 16 || std::memcmp(bytes.data(), "PLCI", 4) != 0 || !getU32(bytes, pos, version) || version <= kStateVersion) return {};
+	HostState s;
+	s.instance = settings::defaults(Scope::Instance);
+	s.newer = std::make_shared<const std::vector<uint8_t>>(bytes);
+	return s;
 }
 
 std::optional<HostState> decodeState(const std::vector<uint8_t> &in, std::string &error) {

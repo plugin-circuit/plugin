@@ -149,7 +149,7 @@ gets focus). Values the audio thread needs (the wait ratio) are pushed to it as 
 | Before | Now |
 | --- | --- |
 | `ready` | `hello` |
-| `load`, `unload` | commands `plugin.load`, `plugin.unload` (store `plugin` for status) |
+| `load`, `unload` | commands `plugin.load`, `plugin.unload` (store `plugin` for status: `missing.newer`, `missing.invite` say why there is none; `retried`: it stopped again; `kept`: the session keeps other settings than the plugin's, `refused` or `defaults`). `plugin.load {defaults: true}` starts a plugin that stopped without its settings |
 | `view`, `keyboard` | store `ui` (instance scope) |
 | `setMacro`, `setParam` | `edit` (gestures) |
 | `paramText` | command `params.text` while dragging (a UI-owned value isn't in the patches); else texts arrive with `params` patches |

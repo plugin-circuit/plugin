@@ -272,7 +272,7 @@ void EditorCore::registerApi() {
 			return {};
 		}
 		const std::string sha = a.hasObjectMember("sha256") && a["sha256"].isString() ? std::string(a["sha256"].getString()) : "";
-		plugin.uiLoad(id, sha);
+		plugin.uiLoad(id, sha, a.hasObjectMember("defaults") && a["defaults"].getWithDefault<bool>(false));
 		setView("plugin");
 		return choc::value::Value(true);
 	});
@@ -293,6 +293,9 @@ void EditorCore::registerApi() {
 		                  v.addMember("hasInvite", Invite::entered());
 		                  v.addMember("uploads", Invite::uploads());
 		                  v.addMember("version", support::version());
+		                  auto copies = choc::value::createEmptyArray();
+		                  for (const auto &copy : support::olderCopies()) copies.addArrayElement(copy);
+		                  v.addMember("olderCopies", copies);
 		                  return v;
 	                  },
 	                  [] { return Api::mix(CatalogHealth::version(), Invite::version()); },

@@ -75,7 +75,8 @@ public:
 	// ---- called by the editor / UI bridge (main thread) ----
 	// Adds the plugin's stores, commands and streams to the page's API (src/plugin/PluginApi.cpp).
 	void registerApi(Api &api);
-	void uiLoad(const std::string &pluginId, const std::string &sha256);
+	// A plugin that stopped, or that the session misses, comes back with its state. `defaults`: a stopped one without.
+	void uiLoad(const std::string &pluginId, const std::string &sha256, bool defaults = false);
 	void uiUnload();
 	// The Build view (src/plugin/PluginBuild.cpp): its page writes and compiles a patch, which loads like any plugin.
 	choc::value::Value buildRequest(const std::string &command, const choc::value::ValueView &args);
@@ -147,6 +148,12 @@ private:
 		std::unique_ptr<ParamTable> ownedParams;
 		std::atomic<bool> started{false}; // inner start_processing done (audio thread)
 		bool patch = false;               // from the Build view, not the catalog
+		// main thread, under mainWork_
+		std::shared_ptr<const HostState> good; // the last whole state: the session's, or what was saved. For when it can't save
+		std::shared_ptr<const HostState> kept; // saved in place of its own until something is changed (changed_): the session's
+		bool refused = false;                  // why: the plugin didn't take it; else it was started without, by hand
+		bool retried = false;                  // it had stopped before
+		bool cantSave = false;                 // reported once
 	};
 	enum class Status { Empty, Fetching, Downloading, Compiling, Ready, Missing, Error };
 
@@ -164,6 +171,8 @@ private:
 		bool denied = false;  // for want of a valid invite
 		// main thread: what a session saved meanwhile holds; the state above, or a plugin just picked. Goes with the load.
 		std::shared_ptr<const HostState> saveAs;
+		std::shared_ptr<const HostState> setAside; // the start with default settings: Slot::kept
+		bool retried = false;
 	};
 
 	struct Load {
@@ -263,7 +272,9 @@ private:
 	choc::value::Value pollBuild(const choc::value::ValueView &args);
 	choc::value::Value describeInterface() const;
 	void publishMacros(MacroMap map);
-	void applyHostState(InnerPlugin &inner, const HostState &state, bool tellDaw = true);
+	void applyHostState(Slot &slot, const HostState &state, bool tellDaw = true);
+	HostState currentState(); // what a save writes of the plugin that is there, or of none
+	void noteChange(bool sure); // the user changed something: Slot::kept has had its day. Any thread
 	InnerHostCallbacks makeInnerCallbacks();
 	// drainUi: macro/param/gesture UI events; drainNotes: UI notes (only real process blocks, never params flush)
 	void translateEvents(const clap_input_events *in, Slot *slot, const MacroMap *map, bool drainUi, bool drainNotes);
@@ -499,7 +510,9 @@ private:
 	bool askRestart_ = false;             // under mainWork_: clap_host.request_restart, when that is free
 	mutable WorkMutex mainWork_{*this};   // the main thread's work, or a DawCall
 	std::atomic<bool> offline_{false};    // clap.render: the DAW isn't playing in real time
-	bool loadOnInvite_ = false;           // under mainWork_: missingState_ only waits for a valid invite
+	bool loadOnInvite_ = false;           // under mainWork_: missingState_ only waits for a valid invite, or a lockout's end
+	std::atomic<bool> changed_{false};    // since the plugin was loaded
+	std::atomic<std::chrono::steady_clock::rep> loadedAt_{0};
 	std::atomic<std::thread::id> holdsRender_{}; // offline: process() waits, as this thread is finishing a load
 	std::atomic<int> status_{(int)Status::Empty};
 	std::atomic<double> downloadProgress_{0};

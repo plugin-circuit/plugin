@@ -406,9 +406,11 @@ bool PluginCircuitPlugin::innerOutTryPush(const clap_output_events *list, const 
 		sink.time = h->time;
 		if (h->type == CLAP_EVENT_PARAM_VALUE) {
 			auto *e = reinterpret_cast<const clap_event_param_value *>(h);
+			self->noteChange(false);
 			self->gestures_.pluginValue(map, e->param_id, e->value, sink);
 		} else {
 			auto *g = reinterpret_cast<const clap_event_param_gesture *>(h);
+			self->noteChange(true);
 			self->gestures_.pluginGesture(map, g->param_id, h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN, sink);
 		}
 		return true;
@@ -759,27 +761,8 @@ bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
 		PackageCache::markSaved(kept.packageSha256);
 		bytes = encodeState(kept);
 	} else {
-		HostState s;
-		if (current_) {
-			auto &meta = current_->meta;
-			s.pluginId = current_->inner->pluginId();
-			s.pluginName = meta.name;
-			s.vendor = meta.vendor;
-			s.packageId = meta.packageId;
-			s.packageSha256 = meta.sha256;
-			s.moduleSha256 = meta.moduleSha256;
-			current_->inner->saveState(s.innerState);
-			PackageCache::markSaved(meta.sha256); // the package is in a DAW session now
-			if (auto *table = current_->params.load(std::memory_order_acquire))
-				for (size_t i = 0; i < table->size(); ++i)
-					if (table->info(i).automatable()) s.innerParams[table->info(i).id] = table->value(i);
-		}
-		s.macros = *macros_.load();
-		for (uint32_t i = 0; i < kNumMacros; ++i) s.macroValues[i] = macroValues_[i].load();
-		s.instance = instance_;
-		s.patch = patch_;
-		if (!patchLoaded()) s.patch.module.reset();
-		bytes = encodeState(s);
+		bytes = encodeState(currentState());
+		if (current_) PackageCache::markSaved(current_->meta.sha256); // the package is in a DAW session now
 	}
 	size_t written = 0;
 	while (written < bytes.size()) {
@@ -788,6 +771,51 @@ bool PluginCircuitPlugin::stateSave(const clap_ostream *stream) {
 		written += (size_t)n;
 	}
 	return true;
+}
+
+HostState PluginCircuitPlugin::currentState() {
+	HostState s;
+	if (current_ && current_->kept && !changed_) {
+		s = *current_->kept;
+	} else {
+		if (current_) {
+			auto &meta = current_->meta;
+			auto &inner = *current_->inner;
+			s.pluginId = inner.pluginId();
+			s.pluginName = meta.name;
+			s.vendor = meta.vendor;
+			s.packageId = meta.packageId;
+			s.packageSha256 = meta.sha256;
+			s.moduleSha256 = meta.moduleSha256;
+			if (auto *table = current_->params.load(std::memory_order_acquire))
+				for (size_t i = 0; i < table->size(); ++i)
+					if (table->info(i).automatable()) s.innerParams[table->info(i).id] = table->value(i);
+		}
+		s.macros = *macros_.load();
+		for (uint32_t i = 0; i < kNumMacros; ++i) s.macroValues[i] = macroValues_[i].load();
+		if (current_ && current_->inner->hasState()) {
+			// also after it: the plugin may stop while it saves
+			const bool whole = moduleError().empty() && current_->inner->saveState(s.innerState) && moduleError().empty();
+			if (whole) {
+				current_->good = std::make_shared<const HostState>(s);
+			} else {
+				s.innerState.clear();
+				if (const auto &good = current_->good) s.innerState = good->innerState, s.innerParams = good->innerParams, s.macroValues = good->macroValues;
+				if (moduleError().empty() && !std::exchange(current_->cantSave, true))
+					reportError("state", current_->meta.name + " couldn't save its settings: the session gets the last ones it had");
+			}
+		}
+	}
+	s.instance = instance_;
+	s.patch = patch_;
+	if (!patchLoaded()) s.patch.module.reset();
+	return s;
+}
+
+void PluginCircuitPlugin::noteChange(bool sure) {
+	// Some plugins report their values or a new state by themselves right after a load
+	const auto since = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(loadedAt_.load(std::memory_order_relaxed));
+	if (sure || since > std::chrono::seconds(2)) changed_.store(true, std::memory_order_relaxed);
 }
 
 bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
@@ -801,6 +829,7 @@ bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
 	}
 	std::string error;
 	auto state = decodeState(bytes, error);
+	if (!state) state = newerState(bytes);
 	if (!state) {
 		setStatus(Status::Error, error);
 		return false;
@@ -857,6 +886,14 @@ void PluginCircuitPlugin::applyState(HostState newest) {
 	patchError_.clear();
 	missingState_.reset();
 	++patchRevision_;
+	if (state->newer) {
+		if (current_) dropCurrent();
+		loadOnInvite_ = false;
+		missingState_ = std::make_shared<const HostState>(std::move(*state)); // saved as it came until something is picked
+		setStatus(Status::Error, "The session comes from a newer version of Plugin Circuit");
+		if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT);
+		return;
+	}
 	if (state->empty()) {
 		uiUnload();
 		setStatus(Status::Empty);
@@ -866,10 +903,10 @@ void PluginCircuitPlugin::applyState(HostState newest) {
 		stateVersion_++;
 		return;
 	}
-	// same plugin already loaded: apply in place
-	if (samePatch || (current_ && !current_->patch && !state->patch.module && current_->inner->pluginId() == state->pluginId &&
-	                  current_->meta.moduleSha256 == state->moduleSha256)) {
-		applyHostState(*current_->inner, *state);
+	// same plugin already loaded, and it runs: apply in place
+	if (moduleError().empty() && (samePatch || (current_ && !current_->patch && !state->patch.module && current_->inner->pluginId() == state->pluginId &&
+	                  current_->meta.moduleSha256 == state->moduleSha256))) {
+		applyHostState(*current_, *state);
 		if (auto *table = paramTable()) refreshParamValues(*table, *current_->inner); // the state changed them
 		setStatus(Status::Ready, current_->meta.name);
 		return;
@@ -886,8 +923,16 @@ void PluginCircuitPlugin::applyState(HostState newest) {
 	else if (load_ && load_->here) waitForLoad(openWait);
 }
 
-void PluginCircuitPlugin::applyHostState(InnerPlugin &inner, const HostState &s, bool tellDaw) {
+void PluginCircuitPlugin::applyHostState(Slot &slot, const HostState &s, bool tellDaw) {
+	auto &inner = *slot.inner;
 	bool loaded = !s.innerState.empty() && inner.loadState(s.innerState);
+	slot.good = std::make_shared<const HostState>(s);
+	slot.refused = !loaded && !s.innerState.empty();
+	slot.kept = slot.refused ? slot.good : nullptr;
+	slot.cantSave = false;
+	loadedAt_ = std::chrono::steady_clock::now().time_since_epoch().count();
+	changed_ = false;
+	if (slot.refused) reportError("state", slot.meta.name + " didn't take the settings of this session: they stay in it until something is changed");
 	if (!loaded && !s.innerParams.empty()) {
 		// fall back to the parameter snapshot
 		EventBuffer buf;
@@ -1049,7 +1094,8 @@ void PluginCircuitPlugin::runLoad(Load &load) {
 	}
 	// 1. metadata: a session's package that is here needs no network; otherwise the catalog first, and the local
 	// cache without one
-	const bool here = result->state && !Catalog::cachedPackage(result->sha256).empty();
+	const auto &session = result->state ? result->state : result->setAside;
+	const bool here = session && !Catalog::cachedPackage(result->sha256).empty();
 	if (auto fetched = here ? std::nullopt : Catalog::fetchPlugin(result->pluginId, error)) {
 		meta = *fetched;
 	} else {
@@ -1058,11 +1104,11 @@ void PluginCircuitPlugin::runLoad(Load &load) {
 		if (meta.id.empty() && !result->sha256.empty() && !Catalog::cachedPackage(result->sha256).empty()) {
 			meta.id = result->pluginId;
 			meta.sha256 = result->sha256;
-			if (result->state) {
-				meta.name = result->state->pluginName;
-				meta.vendor = result->state->vendor;
-				meta.packageId = result->state->packageId;
-				meta.moduleSha256 = result->state->moduleSha256;
+			if (session) {
+				meta.name = session->pluginName;
+				meta.vendor = session->vendor;
+				meta.packageId = session->packageId;
+				meta.moduleSha256 = session->moduleSha256;
 			}
 		}
 	}
@@ -1071,7 +1117,7 @@ void PluginCircuitPlugin::runLoad(Load &load) {
 		result->missing = true;
 	} else {
 		// a state from another session pins the exact package
-		if (result->state && !result->state->packageSha256.empty()) meta.sha256 = result->state->packageSha256;
+		if (session && !session->packageSha256.empty()) meta.sha256 = session->packageSha256;
 		loaderStatus(load, Status::Downloading, meta.name);
 		auto dir = Catalog::ensurePackage(meta.sha256, [this, &load](uint64_t got, uint64_t total) {
 			if (load.dropped) return false;
@@ -1133,7 +1179,10 @@ InnerHostCallbacks PluginCircuitPlugin::makeInnerCallbacks() {
 		stateVersion_++;
 	};
 	cb.paramsRequestFlush = [this] { if (hostParams_) hostParams_->request_flush(host_); };
-	cb.stateMarkDirty = [this] { markDirty(); };
+	cb.stateMarkDirty = [this] {
+		if (!finishing_) noteChange(false);
+		markDirty();
+	};
 	cb.latencyChanged = [this] {
 		if (finishing_) return; // finishLoad() says so itself
 		latencyChanged_ = true;
@@ -1192,7 +1241,7 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	if (!inner) job->error = error;
 	if (!inner && job->patch) return failPatch(error);
 	if (!inner) return loadFailed(*job, false);
-	const ParamTable *before = job->patch && !job->state && patchLoaded() ? paramTable() : nullptr;
+	const ParamTable *before = job->patch && !job->state && !job->setAside && patchLoaded() ? paramTable() : nullptr;
 	const uint32_t latencyBefore = latency_;
 	if (before) keepValues(*before, *inner);
 	if (active_ && !inner->activate(sampleRate_, minFrames_, maxFrames_)) {
@@ -1205,11 +1254,13 @@ void PluginCircuitPlugin::finishLoad(std::unique_ptr<LoadJob> job) {
 	slot->inUse = std::move(job->inUse);
 	slot->inner = std::move(inner);
 	slot->patch = job->patch != nullptr;
+	slot->retried = job->retried;
+	slot->kept = job->setAside;
 
 	buildParamTable(*slot); // the plugin's parameters, read once
 	auto *table = slot->params.load(std::memory_order_relaxed);
 	if (job->state && !job->state->fresh()) {
-		applyHostState(*slot->inner, *job->state, false); // below, once it is swapped in
+		applyHostState(*slot, *job->state, false); // below, once it is swapped in
 		refreshParamValues(*table, *slot->inner); // the state changed them
 	} else {
 		auto map = before ? macros_.load()->follow(table->infos()) : MacroMap::autoMap(table->infos());
@@ -1248,7 +1299,7 @@ void PluginCircuitPlugin::loadFailed(LoadJob &job, bool missing) {
 			if (hostParams_) hostParams_->rescan(host_, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);
 		}
 	}
-	loadOnInvite_ = job.denied && missingState_;
+	loadOnInvite_ = job.denied && missingState_ && !missingState_->newer;
 	setStatus(missing ? Status::Missing : Status::Error, job.error);
 }
 
@@ -1265,6 +1316,8 @@ void PluginCircuitPlugin::swapIn(std::unique_ptr<Slot> slot) {
 	missingState_.reset();
 	lockInner();
 	current_ = slot.get();
+	loadedAt_ = std::chrono::steady_clock::now().time_since_epoch().count();
+	changed_ = false;
 	readLatency();
 	if (!processing_ && audioStarted_ == old && old && old->started) { // nobody will stop it on the audio thread
 		old->inner->stopProcessing();
@@ -1330,12 +1383,16 @@ void PluginCircuitPlugin::housekeeping() {
 		finishing_ = false;
 		if (restart_.release()) askRestart_ = true;
 	}
+	if (current_ && current_->kept && changed_) {
+		current_->kept.reset();
+		stateVersion_++; // the page says so no more
+	}
 	std::erase_if(droppedLoads_, [](auto &load) {
 		if (!load->done.ended()) return false;
 		load->thread.join();
 		return true;
 	});
-	if (loadOnInvite_ && !load_ && !finishing_ && Invite::allowed()) {
+	if (loadOnInvite_ && !load_ && !finishing_ && Invite::worthRetrying()) {
 		loadOnInvite_ = false;
 		if (!current_ && missingState_) uiLoad(missingState_->pluginId, missingState_->packageSha256);
 	}
@@ -1384,11 +1441,20 @@ bool PluginCircuitPlugin::requestHostResize(uint32_t w, uint32_t h) {
 	return hostGui_ && hostGui_->request_resize(host_, w, h);
 }
 
-void PluginCircuitPlugin::uiLoad(const std::string &pluginId, const std::string &sha256) {
+void PluginCircuitPlugin::uiLoad(const std::string &pluginId, const std::string &sha256, bool defaults) {
 	std::lock_guard work(mainWork_);
 	LoadJob job;
 	job.pluginId = pluginId;
 	job.sha256 = sha256;
+	if (current_ && !load_ && !moduleError().empty() && current_->inner->pluginId() == pluginId) { // it stopped
+		auto ask = currentState();
+		if (!sha256.empty() && sha256 != ask.packageSha256) ask.packageSha256 = sha256, ask.moduleSha256.clear();
+		job.sha256 = ask.packageSha256;
+		job.retried = true;
+		if (current_->patch) job.patch = patch_.module, job.patchSource = patch_.source, job.patchName = patch_.name;
+		job.saveAs = std::make_shared<const HostState>(std::move(ask));
+		(defaults ? job.setAside : job.state) = job.saveAs;
+	}
 	if (!current_ && !load_) {
 		HostState ask;
 		if (missingState_ && missingState_->pluginId == pluginId) { // tried again, maybe in another version: with its state
@@ -1448,6 +1514,7 @@ void PluginCircuitPlugin::uiEdit(bool macro, uint32_t id, double value, Phase ph
 		if (id >= kNumMacros) return;
 		value = value < 0 ? 0 : (value > 1 ? 1 : value);
 	}
+	noteChange(true);
 	std::lock_guard<std::mutex> lock(uiPushMutex_);
 	const bool pushed = uiEvents_.push({macro ? UiEvent::Macro : UiEvent::Param, phase, id, value});
 	if (pushed) ++uiEventsPushed_;
@@ -1478,6 +1545,7 @@ void PluginCircuitPlugin::uiAllNotesOff() {
 }
 
 void PluginCircuitPlugin::uiMapMacro(uint32_t slot, clap_id paramId, double minValue, double maxValue, bool add) {
+	noteChange(true);
 	if (slot >= kNumMacros || !current_) return;
 	MacroMap map = *macros_.load();
 	map.autoMapped = false;
@@ -1499,6 +1567,7 @@ void PluginCircuitPlugin::uiMapMacro(uint32_t slot, clap_id paramId, double minV
 }
 
 void PluginCircuitPlugin::uiUnmapMacro(uint32_t slot, int64_t paramId) {
+	noteChange(true);
 	if (slot >= kNumMacros) return;
 	MacroMap map = *macros_.load();
 	map.autoMapped = false;
@@ -1512,6 +1581,7 @@ void PluginCircuitPlugin::uiUnmapMacro(uint32_t slot, int64_t paramId) {
 }
 
 void PluginCircuitPlugin::uiRenameMacro(uint32_t slot, const std::string &name) {
+	noteChange(true);
 	if (slot >= kNumMacros) return;
 	MacroMap map = *macros_.load();
 	map.macros[slot].name = name;
@@ -1529,6 +1599,7 @@ void PluginCircuitPlugin::uiSetTransport(bool playing) {
 }
 
 void PluginCircuitPlugin::uiAutoMap() {
+	noteChange(true);
 	auto *table = paramTable();
 	if (!current_ || !table) return;
 	publishMacros(MacroMap::autoMap(table->infos()));

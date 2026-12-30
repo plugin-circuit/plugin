@@ -70,19 +70,61 @@ void storage() {
 	CHECK(Invite::tokenFor(base + "/") == kInvite);
 	// another process writes the file
 	std::this_thread::sleep_for(std::chrono::milliseconds(20));
-	std::ofstream(file) << R"({")" << base << R"(": "PC-11111"})";
+	std::ofstream(file) << R"({")" << base << R"(": ")" << kOther << R"("})";
 	const auto version = Invite::version();
-	CHECK(waitFor([&] { Invite::poll(); return Invite::version() != version; }) && Invite::tokenFor(base + "/") == "PC-11111");
-	CHECK(Invite::set("").empty() && !Invite::entered() && text(file).find("PC-11111") == std::string::npos);
+	CHECK(waitFor([&] { Invite::poll(); return Invite::version() != version; }) && Invite::tokenFor(base + "/") == kOther);
+	CHECK(Invite::set("").empty() && !Invite::entered() && text(file).find(kOther) == std::string::npos);
+
+	// however it was typed; but not a part of one, which would only cost a try
+	for (const std::string typed : {"pc abcde 12345 fghjk 67890 mnpqr", "ABCDE12345FGHJK67890MNPQR", "PC\xe2\x80\x93" "ABCDE\xe2\x80\x93" "I2345\xe2\x80\x94" "FGHJK-6789O-MNPQR"})
+		CHECK(Invite::set(typed).empty() && Invite::tokenFor(base + "/") == kInvite, "%s -> %s", typed.c_str(), Invite::tokenFor(base + "/").c_str());
+	for (const std::string typed : {"PC-ABCDE-12345-FGHJK-67890-MNPQ", "PC-ABCDE-12345", "PC-ABCDE-12345-FGHJK-67890-MNPQR-A", "PC-ABCDE-12345-FGHJK-67890-MNPQU"})
+		CHECK(!Invite::set(typed).empty() && Invite::tokenFor(base + "/") == kInvite, "%s", typed.c_str());
+	CHECK(Invite::set("").empty());
+
+	// never without https, but for a store on this machine
+	std::ofstream(file) << R"({"http://store.example": ")" << kInvite << R"(", "http://localhost.example": ")" << kInvite << R"(", "http://localhost:1": ")" << kInvite << R"("})";
+	for (const std::string store : {"http://store.example", "http://localhost.example"}) {
+		setEnv("PLUGINCIRCUIT_API", store.c_str());
+		CHECK(Invite::entered() && Invite::tokenFor(store + "/v1/session").empty(), "%s", store.c_str());
+		CHECK(!Invite::set(kInvite).empty());
+	}
+	setEnv("PLUGINCIRCUIT_API", "http://localhost:1");
+	CHECK(Invite::tokenFor("http://localhost:1/v1/session") == kInvite);
+	setEnv("PLUGINCIRCUIT_API", base.c_str());
+	CHECK(Invite::set("").empty());
 }
+
+#if !defined(_WIN32)
+// several DAWs save invites for different stores at once: none is lost
+void manyProcesses(const char *self) {
+	std::vector<std::thread> threads;
+	for (int i = 0; i < 8; ++i)
+		threads.emplace_back([=] { CHECK(std::system(("'" + std::string(self) + "' set https://store" + std::to_string(i) + ".example").c_str()) == 0); });
+	for (auto &t : threads) t.join();
+	const auto all = text(Paths::root() / "invite.json");
+	for (int i = 0; i < 8; ++i) CHECK(all.find("store" + std::to_string(i) + ".example") != std::string::npos, "store %d is lost", i);
+	int left = 0;
+	for (const auto &f : fs::directory_iterator(Paths::root())) left += f.path().extension() == ".tmp";
+	CHECK(left == 0);
+}
+#endif
 } // namespace
 
 int main(int argc, char **argv) {
+	if (argc == 3 && std::string(argv[1]) == "set") { // one of manyProcesses()
+		for (int i = 0; i < 20; ++i) {
+			setEnv("PLUGINCIRCUIT_API", argv[2]);
+			if (!Invite::set(i % 2 ? kInvite : kOther).empty()) return 1;
+		}
+		return 0;
+	}
 	if (argc != 3) return 2;
 	{
 		Log store, elsewhere;
 		std::atomic<bool> closed{true}, revoked{false};
 		std::atomic<double> refuseAfter{0};
+		std::atomic<bool> locked{false};
 		SlowStore cdn; // another origin: the same host, another port
 		cdn.special = [&](const std::string &r) {
 			elsewhere.add(r);
@@ -94,6 +136,7 @@ int main(int argc, char **argv) {
 		sessions.store.special = [&](const std::string &r) -> std::string {
 			store.add(r);
 			if (r.starts_with("GET /v1/health")) return reply("200 OK", R"({"ok":true})");
+			if (locked) return reply("429 Too Many Requests", R"({"error":"later"})", "Retry-After: 1\r\n");
 			if (closed && (revoked || r.find("\r\nAuthorization: Bearer " + kInvite + "\r\n") == std::string::npos)) {
 				std::this_thread::sleep_for(std::chrono::duration<double>(refuseAfter.load()));
 				return reply("401 Unauthorized", R"({"error":"no"})", "WWW-Authenticate: Bearer\r\n");
@@ -107,6 +150,9 @@ int main(int argc, char **argv) {
 			return {};
 		};
 		storage();
+#if !defined(_WIN32)
+		manyProcesses(argv[0]);
+#endif
 
 		// an editor opens: the store wants an invite
 		CatalogHealth::setIntervals(0.3, 0.1, 0.3);
@@ -173,6 +219,21 @@ int main(int argc, char **argv) {
 			track.start();
 			CHECK(track.pump(10, [&] { return near(track.bounceOne().first, kGained); }), "downloaded with the invite");
 			CHECK(store.count("GET /v1/bundles/") > 0);
+		}
+		{ // locked out after too many tries: the plugin loads by itself once that is over
+			sessions.slow(sessions.gain, 0);
+			setEnv("PLUGINCIRCUIT_LOCKOUT_MS", "1500");
+			locked = true;
+			const auto state = Sessions::state(sessions.gain, kGainDb);
+			Track track("fx");
+			track.load(state);
+			track.start();
+			track.pump(1, [] { return false; });
+			CHECK(track.without(track.bounceOne()) && track.savedPlugin() == sessions.gain.id);
+			CHECK(text(Paths::root() / "logs" / "plugin-circuit.log").find("Too many tries") != std::string::npos, "a sentence, not a number");
+			locked = false;
+			CHECK(waitFor([&] { track.plugin->on_main_thread(track.plugin); return track.plays(track.bounceOne()); }, 10), "no retry");
+			setEnv("PLUGINCIRCUIT_LOCKOUT_MS", "");
 		}
 		// the picker's token, by POST
 		const auto id = CatalogHealth::askPickerToken();

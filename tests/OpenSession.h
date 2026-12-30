@@ -156,6 +156,7 @@ class Sessions {
 public:
 	SlowStore store;
 	TestWclap sine, gain, latency;
+	TestWclap events, broken; // a synth that stops at key 62; an effect that takes no state
 
 	explicit Sessions(const std::string &archives) {
 		namespace fs = plugincircuit::fs;
@@ -165,6 +166,8 @@ public:
 		sine = add(archives, "sine");
 		gain = add(archives, "gain");
 		latency = add(archives, "latency");
+		events = add(archives, "param-events");
+		broken = add(archives, "broken-state");
 	}
 	~Sessions() {
 		std::error_code ec;

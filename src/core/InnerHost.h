@@ -73,6 +73,7 @@ public:
 	// Main-thread param flush (when not processing). Events must be sorted by time.
 	void paramsFlush(const clap_input_events *in, const clap_output_events *out);
 
+	bool hasState() const { return state_ != nullptr; }
 	bool saveState(std::vector<uint8_t> &out);
 	bool loadState(const std::vector<uint8_t> &in);
 

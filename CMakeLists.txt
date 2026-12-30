@@ -429,6 +429,13 @@ if (WASM_CLANG_EXECUTABLE AND WASM_LD_EXECUTABLE)
 		add_dependencies(plugincircuit-session-save-test test-wclaps PluginCircuit_clap)
 		add_test(NAME session-save COMMAND plugincircuit-session-save-test ${PLUGINCIRCUIT_CLAP_UNDER_TEST} ${TEST_WCLAPS_DIR}/dist)
 		set_tests_properties(session-save PROPERTIES TIMEOUT 120)
+		# Retry, the start with default settings and what the session keeps meanwhile
+		add_executable(plugincircuit-stopped-plugin-test tests/stopped_plugin_test.cpp)
+		target_include_directories(plugincircuit-stopped-plugin-test PRIVATE src ${BREADBOARD_DIR}/src)
+		target_link_libraries(plugincircuit-stopped-plugin-test PRIVATE plugincircuit-impl)
+		add_dependencies(plugincircuit-stopped-plugin-test test-wclaps)
+		add_test(NAME stopped-plugin COMMAND plugincircuit-stopped-plugin-test ${TEST_WCLAPS_DIR}/dist)
+		set_tests_properties(stopped-plugin PROPERTIES TIMEOUT 60)
 		# the closed beta's invite: where it is sent and where it isn't, what works without one
 		add_executable(plugincircuit-invite-test tests/invite_test.cpp src/plugin/StateCodec.cpp src/plugin/Macros.cpp)
 		target_include_directories(plugincircuit-invite-test PRIVATE src)
@@ -482,6 +489,9 @@ add_test(NAME settings COMMAND plugincircuit-settings-test)
 add_executable(plugincircuit-support-test tests/support_test.cpp)
 target_link_libraries(plugincircuit-support-test PRIVATE plugincircuit-core)
 add_test(NAME support COMMAND plugincircuit-support-test)
+if (APPLE) # the installer's scripts around the package
+	add_test(NAME installer-scripts COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/installer/test.sh ${CMAKE_BINARY_DIR})
+endif()
 # the package in-use lock (flock / LockFileEx): no WCLAP needed, so it runs on every platform
 add_executable(plugincircuit-package-cache-test tests/package_cache_test.cpp)
 target_include_directories(plugincircuit-package-cache-test PRIVATE src)

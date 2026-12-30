@@ -37,12 +37,14 @@ struct HostState {
 	std::vector<uint8_t> innerState;
 	choc::value::Value instance; // instance-scope settings, sanitized (decode fills in defaults)
 	PatchState patch;
-	bool empty() const { return pluginId.empty(); }
+	std::shared_ptr<const std::vector<uint8_t>> newer; // a later version's state, whole: we can't read it, only give it back
+	bool empty() const { return pluginId.empty() && !newer; }
 	// Only names a plugin: a session saved while a plugin just chosen was still loading. It starts at its defaults.
 	bool fresh() const;
 };
 
 std::vector<uint8_t> encodeState(const HostState &state);
+std::optional<HostState> newerState(const std::vector<uint8_t> &bytes); // if it is one
 std::optional<HostState> decodeState(const std::vector<uint8_t> &bytes, std::string &error);
 
 } // namespace plugincircuit

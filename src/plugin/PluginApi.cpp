@@ -1,6 +1,7 @@
 // The plugin's part of the API (docs/MESSAGING.md, "One API"): its stores, commands and the perf stream.
 // The editor adds its own (`ui`, `app.*`, `plugin.load` / `plugin.unload`, which also switch the view).
 #include "api/Api.h"
+#include "core/Invite.h"
 #include "core/PackageCache.h"
 #include "api/SettingsSchema.h"
 #include "core/Settings.h"
@@ -112,9 +113,14 @@ void PluginCircuitPlugin::registerApi(Api &api) {
 		                     if (!current_ && missingState_)
 			                     v.addMember("missing", choc::value::createObject("Missing", "id", missingState_->pluginId, "name",
 			                                                                      missingState_->pluginName, "vendor", missingState_->vendor,
-			                                                                      "sha256", missingState_->packageSha256));
+			                                                                      "sha256", missingState_->packageSha256, "newer",
+			                                                                      missingState_->newer != nullptr, "invite",
+			                                                                      loadOnInvite_ && Invite::access() != Invite::Access::Limited));
 		                     else
 			                     v.addMember("missing", Value());
+		                     // it stopped again after a retry; what the session keeps in place of the plugin's settings, and why
+		                     v.addMember("retried", current_ && current_->retried);
+		                     v.addMember("kept", std::string(!current_ || !current_->kept || changed_ ? "" : current_->refused ? "refused" : "defaults"));
 		                     auto installed = choc::value::createEmptyArray();
 		                     for (auto &p : installedPlugins())
 			                     if (fits(p.type))

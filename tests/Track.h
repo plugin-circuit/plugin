@@ -104,13 +104,13 @@ struct Track {
 		return false;
 	}
 	// one block on the calling thread, with a note-on at its start for a synth
-	Block block() {
+	Block block(int16_t key = 69) {
 		std::array<std::array<float, kFrames>, 2> in, out;
 		for (auto &c : in) c.fill(kInput);
 		for (auto &c : out) c.fill(9);
 		float *ins[] = {in[0].data(), in[1].data()}, *outs[] = {out[0].data(), out[1].data()};
 		clap_audio_buffer input{ins, nullptr, 2, 0, 0}, output{outs, nullptr, 2, 0, 0};
-		clap_event_note note{{sizeof(note), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, 69, 1};
+		clap_event_note note{{sizeof(note), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, 0, key, 1};
 		clap_input_events events{synth ? &note : nullptr, [](const clap_input_events *l) { return l->ctx ? 1u : 0u; },
 		                         [](const clap_input_events *l, uint32_t) { return static_cast<const clap_event_header *>(l->ctx); }};
 		clap_output_events sink{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
@@ -132,9 +132,9 @@ struct Track {
 		return b;
 	}
 	// The DAW's main thread does nothing but wait for the renderer
-	Block bounceOne() {
+	Block bounceOne(int16_t key = 69) {
 		Block b;
-		std::thread([&] { b = block(); }).join();
+		std::thread([&] { b = block(key); }).join();
 		return b;
 	}
 	bool plays(const Block &b) const { return synth ? b.peak > 0.001f && b.peak < 1 : near(b.first, kGained); }

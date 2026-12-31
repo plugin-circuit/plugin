@@ -338,6 +338,9 @@ foreach(format clap vst3 auv2 standalone standalone_fx)
 		endif()
 		set(copied_before ${target})
 	endif()
+	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT format MATCHES "^standalone") # its own functions, not those of a program that has the same ones
+		target_link_options(${target} PRIVATE -Wl,-Bsymbolic-functions)
+	endif()
 	if (APPLE)
 		set(resources $<TARGET_FILE_DIR:${target}>/../Resources/breadboard) # Platform.cpp's names
 		set(helper $<TARGET_FILE_DIR:${target}>)

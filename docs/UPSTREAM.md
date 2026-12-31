@@ -6,12 +6,16 @@ as its own pull request. None has been sent yet. When upstream merges one, rebas
 
 | Fork | Upstream | Branch | Based on |
 | --- | --- | --- | --- |
-| [plugin-circuit/wclap-bridge](https://github.com/plugin-circuit/wclap-bridge) | [WebCLAP/wclap-bridge](https://github.com/WebCLAP/wclap-bridge) | `plugin-circuit` | `cd11d22` |
-| [plugin-circuit/webview-gui](https://github.com/plugin-circuit/webview-gui) | [geraintluff/webview-gui](https://github.com/geraintluff/webview-gui) | `plugin-circuit` | `172164b` |
+| [plugin-circuit/wclap-bridge](https://github.com/plugin-circuit/wclap-bridge) | [WebCLAP/wclap-bridge](https://github.com/WebCLAP/wclap-bridge) | `own-webview` | `cd11d22` |
 
-webview-gui is the bridge's GUI layer: it turns a WCLAP's web page into a native plugin window (a WKWebView on macOS,
-CHOC elsewhere), serves the page's files from the plugin and relays messages between the page and the DSP. It's a
-git submodule of the bridge (`modules/webview-gui`); our bridge fork points it at our webview-gui fork.
+The window for a WCLAP's web page is the bridge's own code on its branch `own-webview` (`source/webview`: WKWebView, WebView2,
+WebKitGTK; tests in `tests/webview`). It replaces the webview-gui submodule, which states no licence. webview-gui's source
+wasn't opened for it. A comparison by somebody else afterwards found nothing of webview-gui's author in it, but two places
+in the Linux part close to our own commit `1366ebc` in the webview-gui fork; they were written again from the XEmbed
+specification and Xlib's and GTK's documentation, without looking at the fork.
+Its author (an AI agent) had read CHOC's `choc_WebView.h`, though, and our own `src/gui/Editor_linux.cpp` contains nearly the
+same XEmbed block as the bridge's Linux part. The webview-gui commits below are history. Pages moved from `webview-gui://<id>/` to
+`wclap://<id>/` (Windows: `https://<id>.localhost/`), so what they had stored in the browser is not found again.
 
 ## Patches without a fork
 
@@ -23,9 +27,8 @@ git submodule of the bridge (`modules/webview-gui`); our bridge fork points it a
 
 ## Updating
 
-Work in a checkout of the fork (e.g. `../external/wclap-bridge`), one commit per fix, push the `plugin-circuit`
-branch, then set `GIT_TAG` in `CMakeLists.txt` to the new commit. A change to webview-gui is committed and pushed in
-its fork first, then the bridge fork's submodule pointer is bumped in a commit of its own.
+Work in a checkout of the fork (e.g. `../external/wclap-bridge`), one commit per fix, push the `own-webview`
+branch, then set `GIT_TAG` in `CMakeLists.txt` to the new commit.
 
 ## wclap-bridge commits
 

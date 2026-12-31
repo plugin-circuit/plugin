@@ -332,6 +332,12 @@ foreach(format clap vst3 auv2 standalone standalone_fx)
 		continue()
 	endif()
 	add_dependencies(${target} builder-ui breadboard-mcp)
+	if (NOT APPLE) # one after the other: they copy the page into the same folder
+		if (copied_before)
+			add_dependencies(${target} ${copied_before})
+		endif()
+		set(copied_before ${target})
+	endif()
 	if (APPLE)
 		set(resources $<TARGET_FILE_DIR:${target}>/../Resources/breadboard) # Platform.cpp's names
 		set(helper $<TARGET_FILE_DIR:${target}>)

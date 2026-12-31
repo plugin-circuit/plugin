@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <utility>
 
 using namespace plugincircuit;
 
@@ -26,8 +27,7 @@ static bool listedInUse(const std::string &sha) {
 	return false;
 }
 
-// a .tar.gz with one entry, stored without compression
-static std::vector<uint8_t> archive(const std::string &name, const std::string &text, char type = '0') {
+static std::string entry(const std::string &name, const std::string &text, char type = '0') {
 	std::string tar(1024, '\0');
 	tar.replace(0, name.size(), name);
 	std::snprintf(tar.data() + 124, 12, "%011o", unsigned(text.size()));
@@ -35,6 +35,11 @@ static std::vector<uint8_t> archive(const std::string &name, const std::string &
 	if (type == '1' || type == '2') tar.replace(157, 7, "../../x");
 	tar.replace(257, 5, "ustar");
 	tar.replace(512, text.size(), text);
+	return tar;
+}
+
+// a .tar.gz, stored without compression
+static std::vector<uint8_t> packed(std::string tar) {
 	tar.append(1024, '\0');
 	const auto n = uint16_t(tar.size());
 	std::vector<uint8_t> gz{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 1, uint8_t(n), uint8_t(n >> 8), uint8_t(~n), uint8_t(uint16_t(~n) >> 8)};
@@ -42,6 +47,7 @@ static std::vector<uint8_t> archive(const std::string &name, const std::string &
 	gz.insert(gz.end(), 8, 0); // checksum and size, which nobody reads
 	return gz;
 }
+static std::vector<uint8_t> archive(const std::string &name, const std::string &text, char type = '0') { return packed(entry(name, text, type)); }
 
 // The same names pass, and the same ones are refused, on every system
 static void names(const fs::path &home) {
@@ -61,14 +67,20 @@ static void names(const fs::path &home) {
 	}
 	for (const char *name : {"/x", "//server/x", "../x", "ui/../../x", "ui/..", "C:/x", "C:x", "ui/C:/x", "\\x", "\\\\server\\x", "..\\x", "ui\\..\\..\\x",
 	                         "ui/.. /x", "ui/.../x", "ui/x.", "ui/x ", "ui/x:stream", "CON", "ui/nul", "ui/Nul.txt", "ui/aux .js", "COM1", "lpt9.wasm", "com\xc2\xb9", "conin$",
-	                         "ui/nul/x", "a\nb"}) {
+	                         "ui/nul/x", "a\nb", "ui/a<b", "ui/a>b", "ui/a\"b", "ui/a|b", "ui/a?b", "ui/*"}) {
 		if (extractTarGz(archive(name, "x"), unpacked).empty() || files() != count) {
 			std::printf("FAIL %s wasn't refused\n", name);
 			++failures;
 			count = files();
 		}
 	}
-	CHECK(!extractTarGz(archive("ui/\xff.wav", "x"), unpacked).empty() && files() == count);
+	for (const char *invalid : {"ui/\xff.wav", "ui/\xc3", "ui/\xc3/x", "ui/\x80", "ui/\xc0\xaf", "ui/\xe0\x80\xaf", "ui/\xed\xa0\x80", "ui/\xf4\x90\x80\x80", "ui/\xe6\x97"})
+		CHECK(!extractTarGz(archive(invalid, "x"), unpacked).empty() && files() == count);
+	CHECK(extractTarGz(archive("ui/\xf0\x9f\x8e\xb9.png", "x"), unpacked).empty() && files() == ++count);
+	for (const auto &[first, second] : {std::pair("ui/both.js", "ui/Both.js"), {"ui/two/a", "ui/Two/b"}, {"ui/two/a", "./UI/b"}})
+		CHECK(!extractTarGz(packed(entry(first, "x") + entry(second, "x")), home / "archives" / "case").empty());
+	CHECK(extractTarGz(packed(entry("ui/a", "x") + entry("./ui/b", "x") + entry("ui//a", "x")), home / "archives" / "twice").empty());
+	count = files();
 	const std::string umlauts = "ui/gr\xc3\xb6\xc3\x9f" "e \xe6\x97\xa5\xe6\x9c\xac.wav"; // the name has to be the same for the plugin that opens it
 	CHECK(extractTarGz(archive(umlauts, "sound"), unpacked).empty());
 	std::string text;

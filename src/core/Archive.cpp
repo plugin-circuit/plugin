@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <choc/containers/choc_zlib.h>
-#include <choc/text/choc_UTF8.h>
 #include <sstream>
 #include <string_view>
 
@@ -65,12 +65,33 @@ static uint64_t parseOctal(const char *p, size_t n) {
 	return v;
 }
 
+// Not CHOC's check: its debug builds stop at some invalid bytes
+static bool isUtf8(std::string_view s) {
+	while (!s.empty()) {
+		const auto first = (unsigned char)s[0];
+		const size_t length = first < 0x80 ? 1 : first >= 0xc2 && first < 0xe0 ? 2 : first >= 0xe0 && first < 0xf0 ? 3 : first >= 0xf0 && first < 0xf5 ? 4 : 0;
+		if (length == 0 || length > s.size()) return false;
+		for (size_t i = 1; i < length; ++i)
+			if (((unsigned char)s[i] & 0xc0) != 0x80) return false;
+		const auto second = length > 1 ? (unsigned char)s[1] : 0;
+		if ((first == 0xe0 && second < 0xa0) || (first == 0xf0 && second < 0x90)) return false;  // longer than needed
+		if ((first == 0xed && second >= 0xa0) || (first == 0xf4 && second >= 0x90)) return false; // surrogates, above U+10FFFF
+		s.remove_prefix(length);
+	}
+	return true;
+}
+
+static std::string lowerCase(std::string_view s) { // ASCII only
+	std::string out(s);
+	for (char &c : out)
+		if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+	return out;
+}
+
 // Names Windows gives to devices, whatever follows a dot
 static bool isDevice(std::string_view part) {
-	std::string name(part.substr(0, part.find('.')));
+	std::string name = lowerCase(part.substr(0, part.find('.')));
 	while (!name.empty() && name.back() == ' ') name.pop_back();
-	for (char &c : name)
-		if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
 	for (const char *device : {"con", "prn", "aux", "nul", "conin$", "conout$"})
 		if (name == device) return true;
 	if (name.rfind("com", 0) != 0 && name.rfind("lpt", 0) != 0) return false;
@@ -83,7 +104,7 @@ static bool isDevice(std::string_view part) {
 static bool safeName(std::string_view name) {
 	if (name.empty() || name[0] == '/') return false;
 	for (const char c : name)
-		if (c == '\\' || c == ':' || (unsigned char)c < 0x20) return false;
+		if (std::strchr("\\:<>\"|?*", c) || (unsigned char)c < 0x20) return false; // strchr finds 0, too
 	while (!name.empty()) {
 		const auto part = name.substr(0, name.find('/'));
 		name.remove_prefix(std::min(part.size() + 1, name.size()));
@@ -91,6 +112,20 @@ static bool safeName(std::string_view name) {
 		if (part.back() == '.' || part.back() == ' ' || isDevice(part)) return false; // also "..": Windows drops dots and spaces at the end
 	}
 	return true;
+}
+
+// Whether the file or a folder it is in differs from an earlier one only in case: they are one on macOS and Windows and
+// two on Linux. `seen` has the names so far, by their lower case.
+static bool differsInCase(std::string_view name, std::map<std::string, std::string> &seen) {
+	std::string path;
+	while (!name.empty()) {
+		const auto part = name.substr(0, name.find('/'));
+		name.remove_prefix(std::min(part.size() + 1, name.size()));
+		if (part.empty() || part == ".") continue;
+		path.append("/").append(part);
+		if (seen.try_emplace(lowerCase(path), path).first->second != path) return true;
+	}
+	return false;
 }
 
 std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir) {
@@ -103,6 +138,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 	if (ec) return "can't create " + utf8(destDir) + ": " + errorText(ec);
 
 	size_t pos = 0;
+	std::map<std::string, std::string> seen;
 	std::string longName; // GNU 'L' long names and pax 'path'
 	while (pos + 512 <= tar.size()) {
 		const char *h = reinterpret_cast<const char *>(tar.data() + pos);
@@ -144,8 +180,9 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 		while (name.rfind("./", 0) == 0) name = name.substr(2);
 
 		if (!name.empty() && name != ".") {
-			if (choc::text::findInvalidUTF8Data(name.data(), name.size())) return "tar: a name isn't UTF-8";
+			if (!isUtf8(name)) return "tar: a name isn't UTF-8";
 			if (!safeName(name)) return "tar: unsafe path " + name;
+			if (differsInCase(name, seen)) return "tar: two names that differ only in case: " + name;
 			if (type == '1' || type == '2') return "tar: a link " + name;
 			fs::path out;
 			try {

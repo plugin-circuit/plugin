@@ -82,7 +82,7 @@ if (PLUGINCIRCUIT_WASMTIME_LIB)
 endif()
 
 # --- wclap-bridge (Wasmtime-based WCLAP -> native CLAP) -------------------------------
-set(WCLAP_BRIDGE_TAG af3308937c2b06e99b37543c8bc6aa37ad4f729f)
+set(WCLAP_BRIDGE_TAG bdcf57df4f3a1b5d1b89b54554d2ce0ec2d1f5a5)
 FetchContent_Declare(wclap-bridge
 	# Our fork: upstream WebCLAP/wclap-bridge plus our fixes, one commit each, on the own-webview branch.
 	# See docs/UPSTREAM.md.

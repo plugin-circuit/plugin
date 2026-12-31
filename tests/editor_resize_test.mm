@@ -291,7 +291,7 @@ int main(int argc, char **argv) {
 
 		// the "user" drags the window near the end: sizes through adjust_size, like a host's live resize
 		const double dragAt = seconds - 4;
-		const NSSize drags[] = {{700, 460}, {1400, 900}, {500, 300}, {1100, 800}};
+		static const NSSize drags[] = {{700, 460}, {1400, 900}, {500, 300}, {1100, 800}};
 		for (int i = 0; i < 4; ++i) {
 			const NSSize d = drags[i];
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t((dragAt + i * 0.7) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -343,9 +343,22 @@ int main(int argc, char **argv) {
 			std::string err = check(innerShown);
 			// once the drags (sized through adjust_size) are done, a scalable inner GUI must span the editor: no bars
 			if (err.empty() && withInner && !fillChecked && ticks * 0.05 >= dragAt + 4 * 0.7 + 0.3) {
-				fillChecked = true;
+				// The script above may close or open the on-screen keyboard during the last drag, which was then sized for
+				// another area: the same drag again, now that both are still, before it counts as a failure
+				const double again = ticks * 0.05 - (dragAt + 4 * 0.7 + 0.3);
 				err = checkFill();
-				if (!err.empty()) streak = 3; // fail now
+				if (!err.empty() && again < 0.6) {
+					if (int(again / 0.05 + 0.5) % 6 == 0) {
+						std::printf("t=%.2fs  the last drag again: %s\n", ticks * 0.05, err.c_str());
+						uint32_t dw = uint32_t(drags[3].width), dh = uint32_t(drags[3].height);
+						gui->adjust_size(plugin, &dw, &dh);
+						hostResize(dw, dh);
+					}
+					err.clear();
+				} else {
+					fillChecked = true;
+					if (!err.empty()) streak = 3; // fail now
+				}
 			}
 			if (!err.empty()) {
 				if (++streak == 4) {

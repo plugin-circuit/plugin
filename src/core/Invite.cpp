@@ -79,8 +79,12 @@ bool safe(const std::string &store) {
 	if (store.starts_with("https://")) return true;
 	if (!store.starts_with(plain)) return false;
 	const auto host = store.substr(plain.size(), store.find('/', plain.size()) - plain.size());
-	return host.find('@') == std::string::npos &&
-	       (host.starts_with("[::1]") || host.substr(0, host.find(':')) == "localhost" || host.substr(0, host.find(':')) == "127.0.0.1");
+	for (const std::string_view here : {"localhost", "127.0.0.1", "[::1]"}) { // alone or with a port
+		if (!host.starts_with(here)) continue;
+		const auto port = host.substr(here.size());
+		if (port.empty() || (port[0] == ':' && std::all_of(port.begin() + 1, port.end(), [](unsigned char c) { return isdigit(c); }))) return true;
+	}
+	return false;
 }
 
 void refresh() { // under the mutex

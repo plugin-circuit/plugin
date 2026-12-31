@@ -182,7 +182,8 @@ size_t pathEnd(const std::string &text, size_t at, size_t from) {
 	return line;
 }
 void hidePaths(std::string &text) {
-	for (const char *start : {"file://", "/Users/", "/Volumes/", "/home/", "/private/", "/var/folders/", "/tmp/", "~/"})
+	for (const char *start : {"file://", "/Users/", "/Volumes/", "/home/", "/private/", "/var/folders/", "/tmp/", "~/",
+	                          "file:\\/\\/", "\\/Users\\/", "\\/Volumes\\/", "\\/home\\/", "\\/private\\/", "\\/var\\/folders\\/", "\\/tmp\\/", "~\\/"}) // JSON may escape the slashes
 		for (size_t at = 0; (at = text.find(start, at)) != std::string::npos; at += 6) text.replace(at, pathEnd(text, at, at + std::strlen(start)) - at, "<path>");
 	for (const char *start : {"%2FUsers%2F", "%2FVolumes%2F", "%2Fhome%2F", "%2Fprivate%2F"}) // in an address
 		hideAfter(text, start, "<path>", [](char c) { return !isspace((unsigned char)c) && c != '&' && c != '"' && c != '<' && c != '>'; });

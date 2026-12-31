@@ -63,6 +63,7 @@ int main() {
 	cleaned("can't open '/Users/lena/Lena's Songs, new [2]/Secret; Band.als' (gone)", "can't open '<path>' (gone)");
 	cleaned("{\"file\":\"/Users/lena/Songs (old), 'live'/x.als\",\"code\":2}", "{\"file\":\"<path>\",\"code\":2}");
 	cleaned("/x?file=%2FUsers%2Flena%2FSongs%20(old)%2FBand's%2C%20x.als&theme=dark", "/x?file=<path>&theme=dark");
+	cleaned(R"({"file":"\/Users\/lena\/Songs (old)\/x.als","code":2})", R"({"file":"<path>","code":2})");
 	cleaned("in /Users/lena/a (b)/c\nnext line", "in <path>\nnext line");
 	// invites with other dashes, stuck to something, in an address
 	cleaned("PC\xe2\x80\x93" "ABCDE\xe2\x80\x93" "12345\xe2\x80\x93" "FGHJK\xe2\x80\x93" "67890\xe2\x80\x93" "MNPQR.", "<invite>.");

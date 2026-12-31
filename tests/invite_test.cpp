@@ -83,8 +83,8 @@ void storage() {
 	CHECK(Invite::set("").empty());
 
 	// never without https, but for a store on this machine
-	std::ofstream(file) << R"({"http://store.example": ")" << kInvite << R"(", "http://localhost.example": ")" << kInvite << R"(", "http://localhost:1": ")" << kInvite << R"("})";
-	for (const std::string store : {"http://store.example", "http://localhost.example"}) {
+	std::ofstream(file) << R"({"http://store.example": ")" << kInvite << R"(", "http://localhost.example": ")" << kInvite << R"(", "http://[::1].evil.example": ")" << kInvite << R"(", "http://localhost:1": ")" << kInvite << R"("})";
+	for (const std::string store : {"http://store.example", "http://localhost.example", "http://[::1].evil.example"}) {
 		setEnv("PLUGINCIRCUIT_API", store.c_str());
 		CHECK(Invite::entered() && Invite::tokenFor(store + "/v1/session").empty(), "%s", store.c_str());
 		CHECK(!Invite::set(kInvite).empty());

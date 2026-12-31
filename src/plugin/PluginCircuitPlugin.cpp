@@ -839,7 +839,22 @@ void PluginCircuitPlugin::giveStateValues(Slot &slot) {
 	if (!given || given->taken.load(std::memory_order_relaxed)) return;
 	// what it answers is read from it afterwards (housekeeping)
 	const clap_output_events nowhere{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
-	slot.inner->paramsFlush(&given->values.list, &nowhere);
+	// All before this block, in pieces that fit what the bridge reserved for events: more at once would make it allocate, or
+	// drop them. That is 1024 events, and 16 KiB of the plugin's memory if it is single-threaded.
+	struct Piece {
+		const clap_input_events *all;
+		uint32_t from, count;
+	} piece{&given->values.list, 0, 0};
+	const clap_input_events list{&piece, [](const clap_input_events *l) { return static_cast<const Piece *>(l->ctx)->count; },
+	                             [](const clap_input_events *l, uint32_t i) {
+		                             auto &p = *static_cast<const Piece *>(l->ctx);
+		                             return p.all->get(p.all, p.from + i);
+	                             }};
+	constexpr uint32_t kPiece = 128;
+	for (const uint32_t n = piece.all->size(piece.all); piece.from < n; piece.from += kPiece) {
+		piece.count = std::min(kPiece, n - piece.from);
+		slot.inner->paramsFlush(&list, &nowhere);
+	}
 	given->taken.store(true, std::memory_order_release);
 }
 

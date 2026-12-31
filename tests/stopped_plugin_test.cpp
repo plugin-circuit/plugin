@@ -7,6 +7,15 @@
 #include "api/Api.h"
 #include "plugin/PluginCircuitPlugin.h"
 
+#include <iostream>
+#include <semaphore>
+#include <streambuf>
+
+#ifdef __APPLE__
+// libmalloc calls it for every malloc, realloc and free of the process, C++'s and Wasmtime's included
+extern "C" void (*malloc_logger)(uint32_t type, uintptr_t, uintptr_t, uintptr_t, uintptr_t result, uint32_t skip);
+#endif
+
 const void *plugincircuit_entry_get_factory(const char *id);
 
 namespace {
@@ -205,6 +214,78 @@ void whilePlaying(Sessions &sessions) {
 		CHECK(track.plays(track.bounceOne()), "%s: an edit after the state", w->id.c_str());
 	}
 }
+
+// What the audio thread allocates: from the system, counted on macOS only, and from the WCLAP (its arena in there grows)
+std::atomic<std::thread::id> counted{};
+std::atomic<int> allocations{0}, growths{0};
+
+struct CerrGrowths : std::streambuf { // the bridge says it there, and nowhere else
+	std::string line;
+	CerrGrowths() { line.reserve(1 << 12); } // it isn't to be counted itself
+	int overflow(int c) override {
+		if (c != '\n') return line += char(c), c;
+		if (line.find("growing host arena") != std::string::npos && counted.load() == std::this_thread::get_id()) ++growths;
+		line.clear();
+		return c;
+	}
+};
+
+void allocatesNothing(Sessions &sessions) {
+#ifdef __APPLE__
+	malloc_logger = [](uint32_t type, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t) {
+		if ((type & 2) && counted.load(std::memory_order_relaxed) == std::this_thread::get_id()) ++allocations;
+	};
+#endif
+	CerrGrowths growing;
+	auto *before = std::cerr.rdbuf(&growing);
+	for (const auto *w : {&sessions.noState, &sessions.restless}) {
+		sessions.cache(*w);
+		for (const clap_id count : {1u, 1500u}) {
+			std::string error;
+			auto s = *plugincircuit::decodeState(Sessions::state(*w, 0), error);
+			s.innerParams.clear(); // the first values it ever gets come while it plays
+			Ours track("fx");
+			track.load(plugincircuit::encodeState(s));
+			track.start();
+			CHECK(track.runs());
+			std::binary_semaphore go{0}, done{0};
+			std::atomic<bool> counts{false}, ends{false};
+			Block block;
+			std::thread audio([&] { // one thread for all blocks, as a DAW's
+				for (go.acquire(); !ends; go.acquire()) {
+					if (counts) counted = std::this_thread::get_id();
+					block = track.block();
+					counted = std::thread::id{};
+					done.release();
+				}
+			});
+			const auto next = [&](bool count) {
+				counts = count;
+				go.release();
+				done.acquire();
+			};
+			for (int i = 0; i < 20; ++i) next(false);
+			allocations = growths = 0;
+			next(true);
+			CHECK(allocations == 0 && growths == 0, "%s: a block without a state: %d and %d", w->id.c_str(), allocations.load(), growths.load());
+			s = *plugincircuit::decodeState(Sessions::state(*w, kGainDb), error);
+			for (clap_id id = 2; id <= count; ++id) s.innerParams[id] = id / 1500.0;
+			track.load(plugincircuit::encodeState(s));
+			allocations = growths = 0;
+			next(true);
+			CHECK(track.plays(block), "%s: the whole state in one block", w->id.c_str());
+			CHECK(allocations == 0 && growths == 0, "%s: %u value(s) for a playing plugin: %d allocation(s), %d in the plugin", w->id.c_str(),
+			      count, allocations.load(), growths.load());
+			ends = true;
+			go.release();
+			audio.join();
+		}
+	}
+	std::cerr.rdbuf(before);
+#ifdef __APPLE__
+	malloc_logger = nullptr;
+#endif
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -220,6 +301,7 @@ int main(int argc, char **argv) {
 		neverSaves(sessions);
 		queued(sessions);
 		whilePlaying(sessions);
+		allocatesNothing(sessions);
 		refused(sessions);
 		newer(sessions);
 		}

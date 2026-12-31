@@ -58,7 +58,7 @@ public:
 protected:
 	PluginCircuitContainerView *container = nil;
 	PluginCircuitFlippedView *innerHolder = nil;
-	id keyMonitor = nil; // copies note keys typed into the inner plugin's GUI to the on-screen keyboard
+	id keyMonitor = nil; // copies note keys typed into the inner plugin's GUI to the on-screen keyboard, notices its use
 
 	bool createViews() override {
 		container = [[PluginCircuitContainerView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
@@ -180,15 +180,25 @@ protected:
 	// physical position, like the page's e.code mapping) to the page. The event still reaches the inner GUI, so typing
 	// into its text fields keeps working.
 	void startPlatform() override {
-		keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp)
+		keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskScrollWheel)
 		                                                   handler:^NSEvent *(NSEvent *e) {
-			                                                   forwardNoteKey(e);
+			                                                   if (inPlugin(e)) plugin.uiTouched();
+			                                                   if (e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp) forwardNoteKey(e);
 			                                                   return e;
 		                                                   }];
 	}
 	void stopPlatform() override {
 		if (keyMonitor) [NSEvent removeMonitor:keyMonitor];
 		keyMonitor = nil;
+	}
+
+	// input for the inner plugin's GUI
+	bool inPlugin(NSEvent *e) {
+		if (!container.window || e.window != container.window || innerHolder.hidden) return false;
+		if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp)
+			return NSPointInRect([innerHolder convertPoint:e.locationInWindow fromView:nil], innerHolder.bounds);
+		auto *responder = (NSView *)container.window.firstResponder;
+		return e.type == NSEventTypeKeyDown && [responder isKindOfClass:[NSView class]] && [responder isDescendantOf:innerHolder];
 	}
 
 	void forwardNoteKey(NSEvent *e) {

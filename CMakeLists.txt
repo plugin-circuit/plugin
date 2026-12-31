@@ -581,6 +581,14 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN AND APPLE)
 	# what a plugin page can do in our webview (docs/WCLAP_FEATURES.md): the web-features test WCLAP, loaded from its
 	# archive (no catalog), its buttons clicked; file panels are cancelled, alerts accepted (PLUGINCIRCUIT_TEST_ACCEPT)
 	if (TARGET test-wclaps)
+		# the user's clicks in a plugin's own window, against what the plugin changes by itself
+		add_executable(plugincircuit-plugin-click-test tests/plugin_click_test.mm ${BREADBOARD_DIR}/tests/TestWindow_mac.mm)
+		target_include_directories(plugincircuit-plugin-click-test PRIVATE src ${BREADBOARD_DIR}/src ${BREADBOARD_DIR}/tests)
+		target_link_libraries(plugincircuit-plugin-click-test PRIVATE plugincircuit-impl)
+		set_source_files_properties(tests/plugin_click_test.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+		add_dependencies(plugincircuit-plugin-click-test test-wclaps)
+		add_test(NAME plugin-click COMMAND plugincircuit-plugin-click-test ${TEST_WCLAPS_DIR}/dist)
+		set_tests_properties(plugin-click PROPERTIES LABELS gui RUN_SERIAL TRUE TIMEOUT 60)
 		add_test(NAME webview-features COMMAND plugincircuit-editor-resize-test ${CMAKE_BINARY_DIR}/plugins/PluginCircuit.clap refuse
 			studio.plugincircuit.test.web-features 16)
 		set_tests_properties(webview-features PROPERTIES LABELS gui RUN_SERIAL TRUE TIMEOUT 60

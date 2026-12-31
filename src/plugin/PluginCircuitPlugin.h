@@ -78,6 +78,7 @@ public:
 	// A plugin that stopped, or that the session misses, comes back with its state. `defaults`: a stopped one without.
 	void uiLoad(const std::string &pluginId, const std::string &sha256, bool defaults = false);
 	void uiUnload();
+	void uiTouched() { touched_.store(true, std::memory_order_relaxed); } // a click or a key in the plugin's own window
 	// The Build view (src/plugin/PluginBuild.cpp): its page writes and compiles a patch, which loads like any plugin.
 	choc::value::Value buildRequest(const std::string &command, const choc::value::ValueView &args);
 	bool patchLoaded() const { return current_ && current_->patch; }
@@ -139,6 +140,17 @@ public:
 	void housekeeping(); // main thread: finish loads, free retired objects
 
 private:
+	struct EventBuffer {
+		std::vector<uint8_t> storage;
+		std::vector<uint32_t> offsets;
+		clap_input_events list;
+		void clear() { storage.clear(); offsets.clear(); }
+		void push(const clap_event_header *e);
+	};
+	struct StateValues {
+		EventBuffer values;
+		std::atomic<bool> taken{false};
+	};
 	struct Slot {
 		std::unique_ptr<InnerPlugin> inner;
 		CatalogPlugin meta;
@@ -151,9 +163,14 @@ private:
 		// main thread, under mainWork_
 		std::shared_ptr<const HostState> good; // the last whole state: the session's, or what was saved. For when it can't save
 		std::shared_ptr<const HostState> kept; // saved in place of its own until something is changed (changed_): the session's
-		bool refused = false;                  // why: the plugin didn't take it; else it was started without, by hand
+		bool refused = false;                  // the plugin didn't take `good`, the session's; else `kept` is there as it was started without, by hand
 		bool retried = false;                  // it had stopped before
 		bool cantSave = false;                 // reported once
+		// A state's parameter values, for a plugin that is processing: the audio thread gives them to it before its next
+		// block. The table has them at once; a save meanwhile takes them from there.
+		std::atomic<StateValues *> stateValues{nullptr};
+		std::unique_ptr<StateValues> ownedStateValues; // main thread
+		bool waits() const { return ownedStateValues && !ownedStateValues->taken.load(std::memory_order_acquire); }
 	};
 	enum class Status { Empty, Fetching, Downloading, Compiling, Ready, Missing, Error };
 
@@ -224,6 +241,7 @@ private:
 		Phase phase;
 		uint32_t id;
 		double value;
+		uint32_t state = 0; // stateCount_ when it was made: a state loaded later replaces it
 	};
 
 	// CLAP plugin
@@ -280,7 +298,12 @@ private:
 	void publishMacros(MacroMap map);
 	void applyHostState(Slot &slot, const HostState &state, bool tellDaw = true);
 	HostState currentState(); // what a save writes of the plugin that is there, or of none
-	void noteChange(bool sure); // the user changed something: Slot::kept has had its day. Any thread
+	// The plugin says that something is different. Only what the user did in our window counts, else it does that by itself
+	// (an LFO, a meter): Slot::kept would be gone without anybody touching anything. Any thread
+	void noteReport() { if (touched_.load(std::memory_order_relaxed)) noteChange(); }
+	void noteChange() { changed_.store(true, std::memory_order_relaxed); } // the user changed something: Slot::kept has had its day
+	void giveStateValues(Slot &slot); // the thread that processes
+	void setStateValues(Slot &slot, std::unique_ptr<StateValues> values); // main thread; or none
 	InnerHostCallbacks makeInnerCallbacks();
 	// drainUi: macro/param/gesture UI events; drainNotes: UI notes (only real process blocks, never params flush)
 	void translateEvents(const clap_input_events *in, Slot *slot, const MacroMap *map, bool drainUi, bool drainNotes);
@@ -375,6 +398,7 @@ private:
 	std::array<std::atomic<double>, kNumMacros> missedMacros_{};
 	std::atomic<bool> missed_{false};
 	std::vector<std::pair<uint64_t, std::unique_ptr<ParamTable>>> retiredTables_;
+	std::vector<std::pair<uint64_t, std::unique_ptr<StateValues>>> retiredValues_;
 
 	// ---- parameters (docs/MESSAGING.md: the table is the single source of truth) ----
 public:
@@ -435,6 +459,7 @@ private:
 	// A drag's end is acknowledged once the audio side has applied it (docs/PLAN.md 2.4): uiEvents_ is FIFO, so an
 	// end pushed as event n is applied when uiEventsApplied_ reaches n. The params store reports it as `ended`.
 	std::atomic<uint64_t> uiEventsApplied_{0}; // [audio-thread] writes
+	std::atomic<uint32_t> stateCount_{0};       // states applied; main thread writes
 	uint64_t uiEventsPushed_ = 0;               // main thread, under uiPushMutex_
 	struct PendingEnd {
 		bool macro;
@@ -492,13 +517,7 @@ private:
 	const std::vector<CatalogPlugin> &installedPlugins();
 
 	// per-block event storage (audio thread)
-	struct EventBuffer {
-		std::vector<uint8_t> storage;
-		std::vector<uint32_t> offsets;
-		clap_input_events list;
-		void clear() { storage.clear(); offsets.clear(); }
-		void push(const clap_event_header *e);
-	} innerIn_, takeoverIn_, missedIn_; // takeoverIn_: the held keys, then innerIn_; missedIn_: notes that came during a swap
+	EventBuffer innerIn_, takeoverIn_, missedIn_; // takeoverIn_: the held keys, then innerIn_; missedIn_: notes that came during a swap
 	const clap_output_events *outerOut_ = nullptr; // valid during process
 	clap_output_events innerOut_;
 	static bool innerOutTryPush(const clap_output_events *list, const clap_event_header *event);
@@ -518,8 +537,8 @@ private:
 	mutable std::atomic<bool> noText_{false}; // a parameter's text was waited for in vain: the others don't wait as well
 	std::atomic<bool> offline_{false};    // clap.render: the DAW isn't playing in real time
 	bool loadOnInvite_ = false;           // under mainWork_: missingState_ only waits for a valid invite, or a lockout's end
-	std::atomic<bool> changed_{false};    // since the plugin was loaded
-	std::atomic<std::chrono::steady_clock::rep> loadedAt_{0};
+	std::atomic<bool> changed_{false};    // by the user, since the plugin or its state was loaded
+	std::atomic<bool> touched_{false};    // since then the user clicked or typed in the plugin's own window
 	std::atomic<std::thread::id> holdsRender_{}; // offline: process() waits, as this thread is finishing a load
 	std::atomic<int> status_{(int)Status::Empty};
 	std::atomic<double> downloadProgress_{0};

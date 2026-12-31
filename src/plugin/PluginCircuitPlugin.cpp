@@ -323,8 +323,11 @@ void PluginCircuitPlugin::translateEvents(const clap_input_events *in, Slot *slo
 	// UI-originated events first: they are stamped at time 0, so the list stays sorted
 	UiEvent ui;
 	uint64_t applied = 0;
+	const uint32_t state = stateCount_.load(std::memory_order_acquire);
 	while (drainUi && uiEvents_.pop(ui)) {
-		if (ui.kind == UiEvent::Macro) gestures_.uiMacro(map, ui.id, ui.value, ui.phase, sink);
+		if (ui.state != state) { // from before the state that is loaded now
+			if (ui.phase == Phase::End) gestures_.requestCloseUi(); // its begin may have come through
+		} else if (ui.kind == UiEvent::Macro) gestures_.uiMacro(map, ui.id, ui.value, ui.phase, sink);
 		else if (ui.kind == UiEvent::Param) gestures_.uiParam(map, ui.id, ui.value, ui.phase, sink);
 		++applied;
 	}
@@ -406,11 +409,11 @@ bool PluginCircuitPlugin::innerOutTryPush(const clap_output_events *list, const 
 		sink.time = h->time;
 		if (h->type == CLAP_EVENT_PARAM_VALUE) {
 			auto *e = reinterpret_cast<const clap_event_param_value *>(h);
-			self->noteChange(false);
+			self->noteReport();
 			self->gestures_.pluginValue(map, e->param_id, e->value, sink);
 		} else {
 			auto *g = reinterpret_cast<const clap_event_param_gesture *>(h);
-			self->noteChange(true);
+			self->noteChange();
 			self->gestures_.pluginGesture(map, g->param_id, h->type == CLAP_EVENT_PARAM_GESTURE_BEGIN, sink);
 		}
 		return true;
@@ -538,6 +541,7 @@ clap_process_status PluginCircuitPlugin::processBlock(const clap_process *p) {
 			const auto on = noteEvent(channel, key, velocity);
 			takeoverIn_.push(&on.header);
 		});
+	if (slot && slot->started) giveStateValues(*slot);
 	translateEvents(p->in_events, slot, map, true, true);
 	if (takesOver)
 		for (uint32_t i = 0, n = innerIn_.list.size(&innerIn_.list); i < n; ++i) takeoverIn_.push(innerIn_.list.get(&innerIn_.list, i));
@@ -701,6 +705,7 @@ void PluginCircuitPlugin::paramsFlush(const clap_input_events *in, const clap_ou
 	}
 	outerOut_ = out;
 	auto *map = macros_.load(std::memory_order_acquire);
+	if (current_) giveStateValues(*current_);
 	translateEvents(in, current_, map, true, false);
 	if (current_ && innerIn_.offsets.size()) current_->inner->paramsFlush(&innerIn_.list, &innerOut_);
 	outerOut_ = nullptr;
@@ -796,15 +801,24 @@ HostState PluginCircuitPlugin::currentState() {
 		s.macros = *macros_.load();
 		for (uint32_t i = 0; i < kNumMacros; ++i) s.macroValues[i] = macroValues_[i].load();
 		if (current_ && current_->inner->hasState()) {
+			const auto runs = [this] { return moduleError().empty(); };
+			const bool waits = current_->waits(); // for the next block: it would save the values from before
 			// also after it: the plugin may stop while it saves
-			const bool whole = moduleError().empty() && current_->inner->saveState(s.innerState) && moduleError().empty();
-			if (whole) {
+			if (!waits && runs() && current_->inner->saveState(s.innerState) && runs()) {
 				current_->good = std::make_shared<const HostState>(s);
+				current_->refused = false;
 			} else {
 				s.innerState.clear();
-				if (const auto &good = current_->good) s.innerState = good->innerState, s.innerParams = good->innerParams, s.macroValues = good->macroValues;
-				if (moduleError().empty() && !std::exchange(current_->cantSave, true))
-					reportError("state", current_->meta.name + " couldn't save its settings: the session gets the last ones it had");
+				const auto good = current_->good;
+				const bool lastOnes = good && !(runs() && (waits || current_->refused || good->innerState.empty()));
+				if (lastOnes) { // else its parameters are all there is, and those we know
+					s.innerState = good->innerState, s.innerParams = good->innerParams, s.macroValues = good->macroValues;
+				} else if (runs() && !waits) {
+					current_->good = std::make_shared<const HostState>(s);
+					current_->refused = false;
+				}
+				if (runs() && !waits && !std::exchange(current_->cantSave, true))
+					reportError("state", current_->meta.name + (lastOnes ? " couldn't save its settings: the session gets the last ones it had" : " couldn't save its settings: the session only gets its parameters"));
 			}
 		}
 	}
@@ -814,10 +828,19 @@ HostState PluginCircuitPlugin::currentState() {
 	return s;
 }
 
-void PluginCircuitPlugin::noteChange(bool sure) {
-	// Some plugins report their values or a new state by themselves right after a load
-	const auto since = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(loadedAt_.load(std::memory_order_relaxed));
-	if (sure || since > std::chrono::seconds(2)) changed_.store(true, std::memory_order_relaxed);
+void PluginCircuitPlugin::setStateValues(Slot &slot, std::unique_ptr<StateValues> values) {
+	slot.stateValues.store(values.get(), std::memory_order_release);
+	if (slot.ownedStateValues) retiredValues_.emplace_back(processEpoch_.load(std::memory_order_acquire), std::move(slot.ownedStateValues));
+	slot.ownedStateValues = std::move(values);
+}
+
+void PluginCircuitPlugin::giveStateValues(Slot &slot) {
+	auto *given = slot.stateValues.load(std::memory_order_acquire);
+	if (!given || given->taken.load(std::memory_order_relaxed)) return;
+	// what it answers is read from it afterwards (housekeeping)
+	const clap_output_events nowhere{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
+	slot.inner->paramsFlush(&given->values.list, &nowhere);
+	given->taken.store(true, std::memory_order_release);
 }
 
 bool PluginCircuitPlugin::stateLoad(const clap_istream *stream) {
@@ -882,7 +905,8 @@ void PluginCircuitPlugin::applyState(HostState newest) {
 	std::lock_guard work(mainWork_);
 	auto *state = &newest;
 	dropLoad(); // it belongs to the state before this one
-	missed_ = false; // so do these values
+	missed_ = false; // so do these values, and what our window has sent since the last block
+	stateCount_.fetch_add(1, std::memory_order_release);
 	for (auto &v : missedMacros_) v = kNotMissed;
 	setInstance(state->instance); // ours, whatever happens to the plugin
 	const bool samePatch = patchLoaded() && state->patch.module && patch_.module && *state->patch.module == *patch_.module;
@@ -934,12 +958,13 @@ void PluginCircuitPlugin::applyHostState(Slot &slot, const HostState &s, bool te
 	slot.refused = !loaded && !s.innerState.empty();
 	slot.kept = slot.refused ? slot.good : nullptr;
 	slot.cantSave = false;
-	loadedAt_ = std::chrono::steady_clock::now().time_since_epoch().count();
-	changed_ = false;
+	changed_ = touched_ = false;
 	if (slot.refused) reportError("state", slot.meta.name + " didn't take the settings of this session: they stay in it until something is changed");
+	setStateValues(slot, nullptr); // an earlier state's
 	if (!loaded && !s.innerParams.empty()) {
 		// fall back to the parameter snapshot
-		EventBuffer buf;
+		auto values = std::make_unique<StateValues>();
+		auto &buf = values->values;
 		buf.storage.reserve(s.innerParams.size() * sizeof(clap_event_param_value) + 64);
 		buf.offsets.reserve(s.innerParams.size() + 1);
 		buf.list = innerIn_.list;
@@ -949,7 +974,14 @@ void PluginCircuitPlugin::applyHostState(Slot &slot, const HostState &s, bool te
 			buf.push(&e.header);
 		}
 		clap_output_events sink{nullptr, [](const clap_output_events *, const clap_event_header *) { return true; }};
-		if (!inner.isProcessing()) inner.paramsFlush(&buf.list, &sink);
+		if (!inner.isProcessing()) {
+			inner.paramsFlush(&buf.list, &sink);
+		} else {
+			if (auto *table = slot.params.load(std::memory_order_acquire))
+				for (auto &[id, v] : s.innerParams) table->setById(id, v);
+			setStateValues(slot, std::move(values));
+			wakeIfSleeping();
+		}
 	}
 	publishMacros(s.macros);
 	for (uint32_t i = 0; i < kNumMacros; ++i) macroValues_[i].store(s.macroValues[i]);
@@ -1186,7 +1218,7 @@ InnerHostCallbacks PluginCircuitPlugin::makeInnerCallbacks() {
 	};
 	cb.paramsRequestFlush = [this] { if (hostParams_) hostParams_->request_flush(host_); };
 	cb.stateMarkDirty = [this] {
-		if (!finishing_) noteChange(false);
+		if (!finishing_) noteReport();
 		markDirty();
 	};
 	cb.latencyChanged = [this] {
@@ -1323,8 +1355,7 @@ void PluginCircuitPlugin::swapIn(std::unique_ptr<Slot> slot) {
 	const uint32_t latency = slot->inner->latency(); // the plugin takes its time: not while process() goes without it
 	lockInner();
 	current_ = slot.get();
-	loadedAt_ = std::chrono::steady_clock::now().time_since_epoch().count();
-	changed_ = false;
+	changed_ = touched_ = false;
 	latency_ = latency;
 	if (!processing_ && audioStarted_ == old && old && old->started) { // nobody will stop it on the audio thread
 		old->inner->stopProcessing();
@@ -1390,6 +1421,14 @@ void PluginCircuitPlugin::housekeeping() {
 		finishing_ = false;
 		if (restart_.release()) askRestart_ = true;
 	}
+	if (current_ && current_->ownedStateValues) {
+		if (!current_->waits()) {
+			setStateValues(*current_, nullptr);
+			if (auto *table = paramTable()) refreshParamValues(*table, *current_->inner); // what it made of them
+		} else if (!processing_ && hostParams_) {
+			hostParams_->request_flush(host_);
+		}
+	}
 	if (current_ && current_->kept && changed_) {
 		current_->kept.reset();
 		stateVersion_++; // the page says so no more
@@ -1430,6 +1469,7 @@ void PluginCircuitPlugin::housekeeping() {
 		if (audioIdle || epoch > it->first + 1) it = retiredTables_.erase(it);
 		else ++it;
 	}
+	std::erase_if(retiredValues_, [&](auto &v) { return audioIdle || epoch > v.first + 1; });
 	std::lock_guard<std::mutex> lock(macrosInUse_);
 	for (auto it = retiredMacros_.begin(); it != retiredMacros_.end();) {
 		if (audioIdle || epoch > it->first + 1) it = retiredMacros_.erase(it);
@@ -1521,9 +1561,9 @@ void PluginCircuitPlugin::uiEdit(bool macro, uint32_t id, double value, Phase ph
 		if (id >= kNumMacros) return;
 		value = value < 0 ? 0 : (value > 1 ? 1 : value);
 	}
-	noteChange(true);
+	noteChange();
 	std::lock_guard<std::mutex> lock(uiPushMutex_);
-	const bool pushed = uiEvents_.push({macro ? UiEvent::Macro : UiEvent::Param, phase, id, value});
+	const bool pushed = uiEvents_.push({macro ? UiEvent::Macro : UiEvent::Param, phase, id, value, stateCount_.load(std::memory_order_relaxed)});
 	if (pushed) ++uiEventsPushed_;
 	// queue full (nothing processes or flushes): a lost end would leave the parameter ours for good, so close
 	// the UI's gestures at the next process / flush instead (it drains the queue: the ack follows then too)
@@ -1552,7 +1592,7 @@ void PluginCircuitPlugin::uiAllNotesOff() {
 }
 
 void PluginCircuitPlugin::uiMapMacro(uint32_t slot, clap_id paramId, double minValue, double maxValue, bool add) {
-	noteChange(true);
+	noteChange();
 	if (slot >= kNumMacros || !current_) return;
 	MacroMap map = *macros_.load();
 	map.autoMapped = false;
@@ -1574,7 +1614,7 @@ void PluginCircuitPlugin::uiMapMacro(uint32_t slot, clap_id paramId, double minV
 }
 
 void PluginCircuitPlugin::uiUnmapMacro(uint32_t slot, int64_t paramId) {
-	noteChange(true);
+	noteChange();
 	if (slot >= kNumMacros) return;
 	MacroMap map = *macros_.load();
 	map.autoMapped = false;
@@ -1588,7 +1628,7 @@ void PluginCircuitPlugin::uiUnmapMacro(uint32_t slot, int64_t paramId) {
 }
 
 void PluginCircuitPlugin::uiRenameMacro(uint32_t slot, const std::string &name) {
-	noteChange(true);
+	noteChange();
 	if (slot >= kNumMacros) return;
 	MacroMap map = *macros_.load();
 	map.macros[slot].name = name;
@@ -1606,7 +1646,7 @@ void PluginCircuitPlugin::uiSetTransport(bool playing) {
 }
 
 void PluginCircuitPlugin::uiAutoMap() {
-	noteChange(true);
+	noteChange();
 	auto *table = paramTable();
 	if (!current_ || !table) return;
 	publishMacros(MacroMap::autoMap(table->infos()));
@@ -1632,6 +1672,7 @@ const std::vector<CatalogPlugin> &PluginCircuitPlugin::installedPlugins() {
 
 // ---- the parameter table ---------------------------------------------------------------------------------
 void PluginCircuitPlugin::refreshParamValues(ParamTable &table, InnerPlugin &inner) {
+	if (current_ && current_->inner.get() == &inner && current_->waits()) return; // it doesn't know them yet
 	for (size_t i = 0; i < table.size(); ++i) {
 		double v;
 		if (inner.paramValue(table.info(i).id, v)) table.set(i, v);
@@ -1662,7 +1703,7 @@ std::string PluginCircuitPlugin::paramTextCached(clap_id id, double value) {
 
 void PluginCircuitPlugin::reconcileParams(size_t count) {
 	auto *table = paramTable();
-	if (!table || !current_ || table->size() == 0) return;
+	if (!table || !current_ || current_->waits() || table->size() == 0) return;
 	for (size_t n = 0; n < std::min(count, table->size()); ++n) {
 		if (reconcileNext_ >= table->size()) reconcileNext_ = 0;
 		const size_t i = reconcileNext_++;

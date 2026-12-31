@@ -8,6 +8,9 @@
 //                        sets Level to -6 dB and reports it (gesture begin, value, gesture end as output events);
 //                        key 61 sets it to -30 dB without reporting; key 62 traps; its page's "set gain" reports
 //                        with a gesture too
+//   -DTEST_RESTLESS      stereo gain with 1500 parameters that reports a value of its own in every block, without a gesture;
+//                        neither saves nor loads a state
+//   -DTEST_NO_STATE      stereo gain without clap.state
 //   -DTEST_WEB_FEATURES  stereo gain whose page (ui/features) probes the host webview: downloads, file inputs, drag and
 //                        drop, clipboard, links, storage, dialogs, pointer lock, WebGL (docs/WCLAP_FEATURES.md)
 // Freestanding wasm32: no libc, no WASI imports. Exports memory, clap_entry, malloc, free and the function table.
@@ -65,6 +68,24 @@
 #	define HAS_GUI 1
 #	define DELAY_SAMPLES 0
 #	define STATE_LOAD_FAILS 0
+#elif defined(TEST_RESTLESS)
+#	define PLUGIN_ID "studio.plugincircuit.test.restless"
+#	define PLUGIN_NAME "Test Restless"
+#	define PLUGIN_DESC "Host test: many parameters, one of which it moves itself, and a state that never works."
+#	define IS_INSTRUMENT 0
+#	define HAS_GUI 0
+#	define DELAY_SAMPLES 0
+#	define STATE_LOAD_FAILS 1
+#	define MORE_PARAMS 1499 /* ids 1 to 1499, 0 to 1; it moves the first of them */
+#elif defined(TEST_NO_STATE)
+#	define PLUGIN_ID "studio.plugincircuit.test.no-state"
+#	define PLUGIN_NAME "Test No State"
+#	define PLUGIN_DESC "Host test: a stereo gain without clap.state."
+#	define IS_INSTRUMENT 0
+#	define HAS_GUI 0
+#	define DELAY_SAMPLES 0
+#	define STATE_LOAD_FAILS 0
+#	define HAS_STATE 0
 #elif defined(TEST_WEB_FEATURES)
 #	define PLUGIN_ID "studio.plugincircuit.test.web-features"
 #	define PLUGIN_NAME "Test Web Features"
@@ -76,7 +97,14 @@
 #	define GUI_W 560
 #	define GUI_H 460
 #else
-#	error "define one of TEST_GAIN, TEST_LOOKAHEAD, TEST_LATENCY, TEST_SINE, TEST_BROKEN_STATE, TEST_PARAM_EVENTS, TEST_WEB_FEATURES"
+#	error "define one of TEST_GAIN, TEST_LOOKAHEAD, TEST_LATENCY, TEST_SINE, TEST_BROKEN_STATE, TEST_PARAM_EVENTS, TEST_RESTLESS, TEST_NO_STATE, TEST_WEB_FEATURES"
+#endif
+
+#ifndef MORE_PARAMS
+#	define MORE_PARAMS 0
+#endif
+#ifndef HAS_STATE
+#	define HAS_STATE 1
 #endif
 
 #ifndef REPORTED_LATENCY
@@ -152,6 +180,9 @@ typedef struct {
 	float *delay;               // DELAY_SAMPLES * 2 floats, allocated in activate
 	uint32_t delayPos;
 	Voice voices[MAX_VOICES];
+#if MORE_PARAMS
+	double more[MORE_PARAMS];
+#endif
 } Plugin;
 
 static Plugin *self(const clap_plugin_t *p) { return (Plugin *)p->plugin_data; }
@@ -204,6 +235,9 @@ static void handleEvent(Plugin *s, const clap_event_header_t *h) {
 			setValue(s, e->value);
 			s->hostChanged = 1;
 		}
+#if MORE_PARAMS
+		if (e->param_id >= 1 && e->param_id <= MORE_PARAMS) s->more[e->param_id - 1] = e->value;
+#endif
 		break;
 	}
 #if IS_INSTRUMENT
@@ -332,18 +366,33 @@ static clap_process_status process(const clap_plugin_t *plugin, const clap_proce
 	}
 	render(s, p, pos, p->frames_count);
 	pushGuiChange(s, p->out_events);
+#if MORE_PARAMS
+	s->more[0] = s->more[0] < 0.5 ? s->more[0] + 0.01 : 0;
+	clap_event_param_value_t moved = {
+		.header = {sizeof(moved), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0},
+		.param_id = 1, .cookie = 0, .note_id = -1, .port_index = -1, .channel = -1, .key = -1,
+		.value = s->more[0],
+	};
+	if (p->out_events) p->out_events->try_push(p->out_events, &moved.header);
+#endif
 	if (s->hostChanged && s->guiOpen) s->host->request_callback(s->host); // thread-safe; GUI update on main thread
 	return CLAP_PROCESS_CONTINUE;
 }
 
 // ---- params -----------------------------------------------------------------------------------------------
-static uint32_t params_count(const clap_plugin_t *p) { (void)p; return 1; }
+static uint32_t params_count(const clap_plugin_t *p) { (void)p; return 1 + MORE_PARAMS; }
 
 static bool params_get_info(const clap_plugin_t *p, uint32_t index, clap_param_info_t *info) {
 	(void)p;
-	if (index != 0) return false;
+	if (index > MORE_PARAMS) return false;
 	memset(info, 0, sizeof(*info));
-	info->id = 0;
+	info->id = index;
+	if (index) {
+		info->flags = CLAP_PARAM_IS_AUTOMATABLE;
+		rt_strncpy(info->name, "More", sizeof(info->name));
+		info->max_value = 1;
+		return true;
+	}
 	info->flags = CLAP_PARAM_IS_AUTOMATABLE;
 	rt_strncpy(info->name, PARAM_NAME, sizeof(info->name));
 	info->module[0] = 0;
@@ -354,6 +403,12 @@ static bool params_get_info(const clap_plugin_t *p, uint32_t index, clap_param_i
 }
 
 static bool params_get_value(const clap_plugin_t *p, clap_id id, double *value) {
+#if MORE_PARAMS
+	if (id >= 1 && id <= MORE_PARAMS) {
+		*value = self(p)->more[id - 1];
+		return true;
+	}
+#endif
 	if (id != 0) return false;
 	*value = self(p)->value;
 	return true;
@@ -407,6 +462,9 @@ static bool readAll(const clap_istream_t *is, void *data, uint64_t size) {
 }
 
 static bool state_save(const clap_plugin_t *p, const clap_ostream_t *os) {
+#if MORE_PARAMS
+	return false;
+#endif
 	struct { uint32_t magic, pad; double value; } blob = {STATE_MAGIC, 0, self(p)->value};
 	return writeAll(os, &blob, sizeof(blob));
 }
@@ -602,7 +660,7 @@ static void plugin_reset(const clap_plugin_t *p) {
 static const void *plugin_get_extension(const clap_plugin_t *p, const char *id) {
 	(void)p;
 	if (!strcmp(id, CLAP_EXT_PARAMS)) return &paramsExt;
-	if (!strcmp(id, CLAP_EXT_STATE)) return &stateExt;
+	if (HAS_STATE && !strcmp(id, CLAP_EXT_STATE)) return &stateExt;
 	if (!strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &audioPortsExt;
 	if (!strcmp(id, CLAP_EXT_LATENCY)) return &latencyExt;
 #if IS_INSTRUMENT

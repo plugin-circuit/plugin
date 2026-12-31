@@ -156,6 +156,7 @@ class Sessions {
 public:
 	SlowStore store;
 	TestWclap sine, gain, latency;
+	TestWclap restless, noState; // 1500 parameters, one moving by itself, and a state that never works; none at all
 	TestWclap events, broken; // a synth that stops at key 62; an effect that takes no state
 
 	explicit Sessions(const std::string &archives) {
@@ -168,6 +169,8 @@ public:
 		latency = add(archives, "latency");
 		events = add(archives, "param-events");
 		broken = add(archives, "broken-state");
+		restless = add(archives, "restless");
+		noState = add(archives, "no-state");
 	}
 	~Sessions() {
 		std::error_code ec;
@@ -194,17 +197,21 @@ public:
 		return plugincircuit::encodeState(s);
 	}
 
-private:
-	TestWclap add(const std::string &archives, const std::string &name) {
-		std::ifstream f(archives + "/test-" + name + ".wclap.tar.gz", std::ios::binary);
+	TestWclap addFile(const std::string &file, const std::string &id) { // any archive
+		std::ifstream f(file, std::ios::binary);
 		TestWclap w;
 		w.archive.assign(std::istreambuf_iterator<char>(f), {});
-		CHECK(!w.archive.empty(), "no test-%s", name.c_str());
-		w.id = "studio.plugincircuit.test." + name;
+		CHECK(!w.archive.empty(), "no %s", file.c_str());
+		w.id = id;
 		w.sha256 = plugincircuit::sha256Hex(w.archive.data(), w.archive.size());
 		store.routes["/v1/plugins/" + w.id] = R"({"id":")" + w.id + R"(","name":"Test","package":{"id":"test","sha256":")" + w.sha256 + R"("}})";
 		store.routes["/v1/bundles/" + w.sha256] = std::string(w.archive.begin(), w.archive.end());
 		return w;
+	}
+
+private:
+	TestWclap add(const std::string &archives, const std::string &name) {
+		return addFile(archives + "/test-" + name + ".wclap.tar.gz", "studio.plugincircuit.test." + name);
 	}
 	plugincircuit::fs::path home_;
 };

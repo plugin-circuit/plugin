@@ -59,8 +59,7 @@ Open on Windows and Linux:
 
 1. The hosted GUI's background colour sampling (no white flash) and forwarding note keys from a focused plugin GUI to
    the on-screen keyboard are macOS-only (an `NSEvent` monitor).
-2. webview-gui's CHOC backend: file pickers, `alert`/`confirm`, downloads and pointer lock are unchecked; every
-   plugin's page shares one origin (macOS: one each).
+2. Windows: the save dialogs of plugin pages (exports, downloads) are written but untested; nobody has pressed one yet.
 3. Windows: per-monitor DPI and CLAP's `set_scale`; fixed-size webview GUIs aren't zoomed (Linux and macOS do).
 4. Linux: clap-wrapper gives every standalone app the id `org.gtk.example`, so a second app opens in the first one, and
    names the VST3's folder `x86_64-linux` on ARM too.

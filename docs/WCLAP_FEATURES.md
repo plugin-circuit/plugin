@@ -1,6 +1,7 @@
 # WCLAP features we don't fully support (macOS and Windows)
 
 The bridge has its own web view now (`source/webview`, see UPSTREAM.md); what is said about webview-gui below is history.
+On Windows its save dialogs are untested.
 
 Status: scanned 2026-11-18; macOS fixes for downloads, links and dialogs in our webview-gui fork (not committed yet);
 Windows not started. Paths are relative to the workspace `~/Code/work/plugin-circuit/`.

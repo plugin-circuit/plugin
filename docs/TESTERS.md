@@ -43,7 +43,8 @@ this window to keep the new settings. The same goes for a session whose settings
 - Some plugins can't save files, use the clipboard or open links yet.
 - With VoiceOver, pressing a link or an export button in a plugin's own window (VO-Space) may not open the link or the
   save dialog: the press doesn't reach us as a click. Go to it with Tab and press Enter, or use VO-Shift-Space.
-- Intel Macs, DAWs under Rosetta, Windows and Linux aren't part of this beta.
+- Intel Macs, DAWs under Rosetta, Windows and Linux aren't part of this beta. On Windows, saving files from a plugin's
+  own window is untested.
 - It's a beta: keep a copy of projects you care about, and bounce tracks before you update.
 
 ## Something is wrong?

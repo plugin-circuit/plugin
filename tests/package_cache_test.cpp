@@ -1,6 +1,7 @@
 // The package in-use lock (core/PackageCache): a loaded package can't be deleted, a listing shows it in use, and a
 // lock taken after a delete isn't held. flock on POSIX, LockFileEx on Windows; this runs on both in CI.
 #include "ScratchHome.h"
+#include "core/Catalog.h"
 #include "core/PackageCache.h"
 #include "core/Util.h"
 
@@ -119,6 +120,20 @@ int main() {
 	CHECK(!fs::exists(Paths::packages() / sha));
 	PackageCache::InUse bad("not-a-sha");
 	CHECK(!bad.held());
+
+	{ // a package that has lost its module, by a virus scanner or somebody's cleaning, is put in place again
+		std::string sum, error;
+		const auto whole = archive("test.wclap/module.wasm", "x");
+		const auto root = Catalog::installArchive(whole, sum, error);
+		CHECK(!root.empty());
+		fs::remove(root / "module.wasm");
+		{
+			PackageCache::InUse held(sum);
+			CHECK(Catalog::installArchive(whole, sum, error).empty() && error.find("in use") != std::string::npos);
+		}
+		CHECK(Catalog::installArchive(whole, sum, error) == root && fs::exists(root / "module.wasm"));
+		for (auto &f : fs::directory_iterator(Paths::packages())) CHECK(f.path().filename() == sum); // nothing is left over
+	}
 
 	fs::remove_all(home);
 	std::printf(failures ? "%d failure(s)\n" : "PASS: package cache lock\n", failures);

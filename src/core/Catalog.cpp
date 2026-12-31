@@ -122,11 +122,17 @@ static fs::path installVerified(const std::vector<uint8_t> &archive, const std::
 		return {};
 	}
 	fs::rename(tmp, finalDir, ec);
-	if (ec) { // another instance won the race
+	std::string why;
+	if (ec) { // another instance won the race, or what is there has lost its module: replaced, unless somebody uses it
+		why = errorText(ec);
+		if (Catalog::cachedPackage(sha256).empty() && PackageCache::remove(sha256, why)) {
+			fs::rename(tmp, finalDir, ec);
+			if (ec) why = errorText(ec);
+		}
 		fs::remove_all(tmp, ec);
 	}
 	auto root = Catalog::cachedPackage(sha256);
-	if (root.empty()) error = "install failed for " + sha256;
+	if (root.empty()) error = "install failed for " + sha256 + (why.empty() ? "" : ": " + why);
 	return root;
 }
 

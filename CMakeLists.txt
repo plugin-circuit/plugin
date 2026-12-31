@@ -82,9 +82,9 @@ if (PLUGINCIRCUIT_WASMTIME_LIB)
 endif()
 
 # --- wclap-bridge (Wasmtime-based WCLAP -> native CLAP) -------------------------------
-set(WCLAP_BRIDGE_TAG 458a3c675dd1b5e49ab1291f56bb97ac3096d0f7)
+set(WCLAP_BRIDGE_TAG af3308937c2b06e99b37543c8bc6aa37ad4f729f)
 FetchContent_Declare(wclap-bridge
-	# Our fork: upstream WebCLAP/wclap-bridge plus our fixes, one commit each, on the plugin-circuit branch.
+	# Our fork: upstream WebCLAP/wclap-bridge plus our fixes, one commit each, on the own-webview branch.
 	# See docs/UPSTREAM.md.
 	GIT_REPOSITORY https://github.com/plugin-circuit/wclap-bridge
 	GIT_TAG ${WCLAP_BRIDGE_TAG}

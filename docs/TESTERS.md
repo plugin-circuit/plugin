@@ -41,6 +41,8 @@ this window to keep the new settings. The same goes for a session whose settings
 - In the Build view you can write and play your own plugins, but not publish them to the store.
 - Links to the store open in your browser, which asks for the invite once, too.
 - Some plugins can't save files, use the clipboard or open links yet.
+- Spiral303 doesn't find the user presets that an earlier version of Plugin Circuit kept for it. The settings in your
+  DAW's sessions aren't affected.
 - With VoiceOver, pressing a link or an export button in a plugin's own window (VO-Space) may not open the link or the
   save dialog: the press doesn't reach us as a click. Go to it with Tab and press Enter, or use VO-Shift-Space.
 - Intel Macs, DAWs under Rosetta, Windows and Linux aren't part of this beta. On Windows, saving files from a plugin's

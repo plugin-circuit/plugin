@@ -1,8 +1,13 @@
 # Upstream dependencies and our fixes
 
-The plugin fetches wclap-bridge from our fork. Each fix is one commit on the fork's `plugin-circuit` branch, on top
-of the upstream commit we started from. Each one is general, not Plugin Circuit-specific, and meant to go upstream
-as its own pull request. None has been sent yet. When upstream merges one, rebase the branch and the commit drops out.
+The plugin fetches wclap-bridge from our fork's `own-webview` branch. It continues the fork's `plugin-circuit` branch:
+
+- **On both:** the fixes in the table below (`34f15dd` to `458a3c6`), one commit each, on top of the upstream commit we
+  started from.
+- **Only on `own-webview`:** the bridge's own web view and all fixes to it (`831d8f4` and later).
+
+Each fix in the table is general, not Plugin Circuit-specific, and meant to go upstream as its own pull request. None has
+been sent yet. When upstream merges one, rebase the branches and the commit drops out.
 
 | Fork | Upstream | Branch | Based on |
 | --- | --- | --- | --- |

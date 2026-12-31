@@ -257,7 +257,7 @@ function render(full) {
   if (plugin && s.kept) {
     st.textContent = s.kept === "refused" ? "Settings not loaded" : "Old settings kept";
     st.className = `status ${s.kept === "refused" ? "bad" : "warn"}`;
-    st.title = `${s.kept === "refused" ? `${plugin.name || plugin.id} didn't take this session's settings.` : `${plugin.name || plugin.id} runs with its default settings.`} The session keeps the old ones until you change something here.`;
+    st.title = `${s.kept === "refused" ? `${plugin.name || plugin.id} didn't take this session's settings.` : `${plugin.name || plugin.id} runs with its default settings.`} The session keeps the old ones. To keep the new settings, change something in this window: the DAW's own knobs don't count.`;
   }
 
   for (const b of document.querySelectorAll(".tabs button"))
@@ -272,7 +272,7 @@ function render(full) {
   if (crashed) {
     $("missingTitle").textContent = `${plugin.name || plugin.id} stopped`;
     $("missingText").textContent = s.retried
-      ? `${s.moduleError}. It isn't the first time: you can start it with its default settings. Your session keeps the old ones until you change something.`
+      ? `${s.moduleError}. It isn't the first time: you can start it with its default settings. Your session keeps the old ones until you change something in this window; the DAW's own knobs don't count.`
       : `${s.moduleError}. Retry loads it again, with the settings of your session.`;
   } else if (s.missing && s.missing.newer) {
     $("missingTitle").textContent = "This session comes from a newer version";

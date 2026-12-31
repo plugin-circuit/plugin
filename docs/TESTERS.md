@@ -32,7 +32,8 @@ a valid invite.
 
 A plugin that stops doesn't take your DAW along. Your session keeps the settings it last saved, and **Retry** loads the
 plugin with them. If it stops again, **Default settings** starts it without them; the session keeps the old ones until
-you change something in the window. Turning a knob in the DAW alone doesn't count.
+you change something in this window. Changes made only with the DAW's own knobs don't count there: change something in
+this window to keep the new settings. The same goes for a session whose settings the plugin didn't take.
 
 ## Known limits
 

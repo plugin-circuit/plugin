@@ -562,6 +562,11 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN AND NOT APPLE)
 				${TEST_WCLAPS_DIR}/dist/test-${name}.wclap.tar.gz studio.plugincircuit.test.${name} ${CMAKE_BINARY_DIR}/editor-window-${name})
 			set_tests_properties(editor-window-${name} PROPERTIES TIMEOUT 150 RESOURCE_LOCK display ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/window-home-${name} Jörg 日本") # as tests/ScratchHome.h
 		endforeach()
+		if (WIN32) # the bridge can't print the other home's name: here it says which file a page asked for in vain
+			add_test(NAME editor-window-gain-ascii COMMAND $<TARGET_FILE:plugincircuit-editor-window-test> $<TARGET_FILE:PluginCircuit_clap>
+				${TEST_WCLAPS_DIR}/dist/test-gain.wclap.tar.gz studio.plugincircuit.test.gain ${CMAKE_BINARY_DIR}/editor-window-gain-ascii)
+			set_tests_properties(editor-window-gain-ascii PROPERTIES TIMEOUT 150 RESOURCE_LOCK display ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/window-home-ascii")
+		endif()
 	endif()
 endif()
 if (PLUGINCIRCUIT_BUILD_PLUGIN AND APPLE)

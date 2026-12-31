@@ -256,7 +256,7 @@ int main(int argc, char **argv) {
 	auto *gui = (const clap_plugin_gui *)plugin->get_extension(plugin, CLAP_EXT_GUI);
 	CHECK(gui->is_api_supported(plugin, kApi, false));
 
-	uint32_t w = 0, h = 0;
+	uint32_t w = 0, h = 0, openedW = 0, openedH = 0;
 	auto resize = [&](uint32_t toW, uint32_t toH) {
 		gui->adjust_size(plugin, &toW, &toH);
 		resizeWindow(toW, toH);
@@ -306,6 +306,8 @@ int main(int argc, char **argv) {
 	};
 	auto open = [&] {
 		CHECK(gui->create(plugin, kApi, false) && gui->get_size(plugin, &w, &h));
+		openedW = w, openedH = h;
+		std::fprintf(stderr, "opens at %ux%u\n", w, h);
 		clap_window parent{};
 		parent.api = kApi;
 		openWindow(w, h, parent);
@@ -344,6 +346,7 @@ int main(int argc, char **argv) {
 	open();
 	settle("open again");
 	check("open again");
+	CHECK(openedW == w && openedH == h, "opened at %ux%u, then %ux%u", openedW, openedH, w, h); // the loaded plugin's size from the start
 #if defined(_WIN32)
 	{ // another scale while it is open, then from the start: the same size in the page's units
 		const auto w100 = w, h100 = h;
@@ -363,7 +366,7 @@ int main(int argc, char **argv) {
 		close();
 		run(0.3);
 		open();
-		CHECK(w == 1500 && h == 1020, "opens at %ux%u", w, h); // before the hosted plugin's size is known
+		CHECK(scaled(1.5), "opens at %ux%u, was %ux%u", w, h, w100, h100); // at once: the hosted plugin is loaded and knows its size
 		settle("opened at 150 %");
 		CHECK(scaled(1.5), "%ux%u was %ux%u", w, h, w100, h100);
 		pictures = all + "-150-new";

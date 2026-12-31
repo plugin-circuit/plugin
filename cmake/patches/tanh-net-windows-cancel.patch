@@ -2,7 +2,7 @@ HttpClient on Windows: cancel() also ends a request whose server is silent. For 
 CMakeLists.txt after tanh-net-bearer-post.patch.
 
 diff --git a/src/HttpClient_windows.cpp b/src/HttpClient_windows.cpp
-index 1595388..59a78fd 100644
+index 1595388..7a2d9bb 100644
 --- a/src/HttpClient_windows.cpp
 +++ b/src/HttpClient_windows.cpp
 @@ -12,11 +12,16 @@
@@ -22,7 +22,7 @@ index 1595388..59a78fd 100644
  #include <vector>
  
  namespace thl::net::detail {
-@@ -42,6 +47,161 @@ struct Handle {
+@@ -42,6 +47,181 @@ struct Handle {
      explicit operator bool() const { return m_value != nullptr; }
  };
  
@@ -43,9 +43,9 @@ index 1595388..59a78fd 100644
 +    };
 +
 +public:
-+    AsyncRequest(HINTERNET handle, const std::atomic<bool>* cancelled)
-+        : m_handle(handle), m_cancelled(cancelled) {
-+        if (m_handle == nullptr) { return; }
++    AsyncRequest(HINTERNET handle, const std::atomic<bool>* cancelled, int timeout_seconds)
++        : m_handle(handle), m_cancelled(cancelled), m_timeout(timeout_seconds) {
++        if (m_handle == nullptr || !stays_loaded()) { return; }
 +        auto held = std::make_unique<std::shared_ptr<State>>(m_state);
 +        m_context = reinterpret_cast<DWORD_PTR>(held.get());
 +        m_ready = WinHttpSetOption(m_handle,
@@ -62,8 +62,8 @@ index 1595388..59a78fd 100644
 +    AsyncRequest(const AsyncRequest&) = delete;
 +    AsyncRequest& operator=(const AsyncRequest&) = delete;
 +
-+    /// Waits until WinHTTP has let go, as our module may be unloaded next, but
-+    /// not for long: a caller that cancelled wants to go on.
++    /// Usually waits until WinHTTP has let go, but not for long: a caller that
++    /// cancelled wants to go on. on_status may still be called after that.
 +    ~AsyncRequest() {
 +        if (m_handle == nullptr) { return; }
 +        const bool closing = WinHttpCloseHandle(m_handle) != FALSE;
@@ -119,6 +119,19 @@ index 1595388..59a78fd 100644
 +    }
 +
 +private:
++    /// Keeps the module with on_status in memory until the process ends: a
++    /// plugin host may unload it while WinHTTP still lets go of a request.
++    static bool stays_loaded() {
++        static const bool pinned = [] {
++            HMODULE module = nullptr;
++            return GetModuleHandleExW(
++                       GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                       reinterpret_cast<LPCWSTR>(&on_status),
++                       &module) != FALSE;
++        }();
++        return pinned;
++    }
++
 +    void begin() {
 +        const std::lock_guard<std::mutex> lock(m_state->m_mutex);
 +        m_state->m_done = false;
@@ -130,11 +143,17 @@ index 1595388..59a78fd 100644
 +            m_error = GetLastError();
 +            return false;
 +        }
++        // WinHTTP has the same limit, but doesn't keep to it everywhere
++        const auto start = std::chrono::steady_clock::now();
 +        std::unique_lock<std::mutex> lock(m_state->m_mutex);
 +        while (!m_state->m_changed.wait_for(
 +            lock, std::chrono::milliseconds(50), [this] { return m_state->m_done; })) {
 +            if (m_cancelled != nullptr && m_cancelled->load(std::memory_order_relaxed)) {
 +                m_interrupted = true;
++                return false;
++            }
++            if (m_timeout.count() > 0 && std::chrono::steady_clock::now() - start >= m_timeout) {
++                m_error = ERROR_WINHTTP_TIMEOUT;
 +                return false;
 +            }
 +        }
@@ -174,6 +193,7 @@ index 1595388..59a78fd 100644
 +
 +    HINTERNET const m_handle;
 +    const std::atomic<bool>* const m_cancelled;
++    const std::chrono::seconds m_timeout;
 +    const std::shared_ptr<State> m_state = std::make_shared<State>();
 +    DWORD_PTR m_context = 0;
 +    bool m_ready = false;
@@ -184,7 +204,7 @@ index 1595388..59a78fd 100644
  std::wstring widen(const std::string& text) {
      if (text.empty()) { return {}; }
      const int size =
-@@ -143,7 +303,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -143,7 +323,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
                                       WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                       WINHTTP_NO_PROXY_NAME,
                                       WINHTTP_NO_PROXY_BYPASS,
@@ -193,7 +213,7 @@ index 1595388..59a78fd 100644
      if (!session) {
          result.m_status = HttpStatus::NetworkError;
          result.m_message = last_error_message("WinHttpOpen");
-@@ -165,13 +325,14 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -165,13 +345,15 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
          return result;
      }
  
@@ -206,11 +226,12 @@ index 1595388..59a78fd 100644
                                                   WINHTTP_DEFAULT_ACCEPT_TYPES,
 -                                                 secure ? WINHTTP_FLAG_SECURE : 0));
 +                                                 secure ? WINHTTP_FLAG_SECURE : 0),
-+                              request.m_cancelled);
++                              request.m_cancelled,
++                              request.m_timeout_seconds);
      if (!http_request) {
          result.m_status = HttpStatus::NetworkError;
          result.m_message = last_error_message("WinHttpOpenRequest");
-@@ -183,7 +344,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -183,7 +365,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
  
      if (resume_from > 0) {
          const std::wstring range = L"Range: bytes=" + std::to_wstring(resume_from) + L"-";
@@ -219,7 +240,7 @@ index 1595388..59a78fd 100644
                                   range.c_str(),
                                   static_cast<DWORD>(range.size()),
                                   WINHTTP_ADDREQ_FLAG_ADD);
-@@ -192,11 +353,11 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -192,11 +374,11 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
      if (!request.m_bearer_token.empty()) {
          const std::wstring authorization = L"Authorization: Bearer " + widen(request.m_bearer_token);
          DWORD never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -233,7 +254,7 @@ index 1595388..59a78fd 100644
                                        authorization.c_str(),
                                        static_cast<DWORD>(authorization.size()),
                                        WINHTTP_ADDREQ_FLAG_ADD)) {
-@@ -206,32 +367,25 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -206,32 +388,25 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
          }
      }
  
@@ -274,7 +295,7 @@ index 1595388..59a78fd 100644
                          WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                          WINHTTP_HEADER_NAME_BY_INDEX,
                          &status_code,
-@@ -240,7 +394,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -240,7 +415,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
      result.m_http_code = static_cast<int>(status_code);
  
      if (!request.m_bearer_token.empty() && status_code >= 300 && status_code < 400) {
@@ -283,7 +304,7 @@ index 1595388..59a78fd 100644
      }
  
      if (status_code < 200 || status_code >= 300) {
-@@ -258,7 +412,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -258,7 +433,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
      {
          DWORD length = 0;
          DWORD length_size = sizeof(length);
@@ -292,7 +313,7 @@ index 1595388..59a78fd 100644
                                  WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
                                  WINHTTP_HEADER_NAME_BY_INDEX,
                                  &length,
-@@ -280,7 +434,6 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -280,7 +455,6 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
          }
      }
  
@@ -300,7 +321,7 @@ index 1595388..59a78fd 100644
      std::uint64_t received = 0;
  
      while (true) {
-@@ -293,26 +446,21 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -293,26 +467,21 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
          }
  
          DWORD available = 0;
@@ -332,7 +353,7 @@ index 1595388..59a78fd 100644
              if (!file) {
                  result.m_status = HttpStatus::FileError;
                  result.m_message = "Could not write the received data.";
-@@ -327,7 +475,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
+@@ -327,7 +496,7 @@ HttpResult perform_once(const Request& request, std::string& redirect) {
                  result.m_bytes_written = received;
                  return result;
              }

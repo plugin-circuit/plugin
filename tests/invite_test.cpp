@@ -128,6 +128,7 @@ int main(int argc, char **argv) {
 		SlowStore cdn; // another origin: the same host, another port
 		cdn.special = [&](const std::string &r) {
 			elsewhere.add(r);
+			if (r.starts_with("GET /silent")) std::this_thread::sleep_for(std::chrono::seconds(6));
 			return r.starts_with("GET /file") ? reply("200 OK", "elsewhere") : std::string();
 		};
 		const std::string other = std::getenv("PLUGINCIRCUIT_API");
@@ -245,6 +246,13 @@ int main(int argc, char **argv) {
 		CHECK(httpGetString(base + "/here").text().find("lena") != std::string::npos);
 		CHECK(httpGetString(base + "/away").text() == "elsewhere");
 		CHECK(elsewhere.count("GET /file") == 1 && elsewhere.count("uthorization") == 0 && elsewhere.count(kInvite) == 0);
+
+		{ // a server that takes a request and stays silent: given up after the time limit
+			const auto t = TestClock::now();
+			const auto silent = httpGetString(other + "/silent", 1);
+			CHECK(!silent.ok() && !silent.error.empty(), "status %ld", silent.status);
+			CHECK(secondsSince(t) > 0.8 && secondsSince(t) < 4, "given up after %.2f s", secondsSince(t));
+		}
 
 		// revoked: what is here still works
 		revoked = true;

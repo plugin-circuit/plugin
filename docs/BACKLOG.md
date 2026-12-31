@@ -109,9 +109,8 @@ the performance meter, networking (tanh-net has WinHTTP and curl backends).
   compiles one module at a time, and removing the track that compiles waits for its end (others don't). Bearable for
   the beta: of 164 packages compiled for the first time the median took 1.45 s, 6 more than 5 s, the worst 10.9 s, on
   a busy M-series Mac. Likewise a store that accepts the request for a plugin's metadata and stays silent holds up
-  removing that track for up to 15 s; a silent download doesn't on macOS and Linux. On Windows it does for up to 600 s:
-  tanh-net's WinHTTP backend looks for `cancel()` only between calls that block that long. To be fixed in tanh-lib
-  (asynchronous WinHTTP, or closing the request from `cancel()`), as we only copy it, and tried on Windows.
+  removing that track for up to 15 s; a silent download doesn't, on Windows through our patch of tanh-net's WinHTTP
+  backend (`tanh-net-windows-cancel.patch`), which belongs in tanh-lib.
 - Done: **a session saved while its plugin loads keeps it.** `state save` writes the state that was asked for, unchanged,
   from the moment the DAW hands it over until the plugin has it, and after a load that failed. A newer state (another
   plugin, none, or the one that still plays) drops the load that runs. Until a plugin picked in the store is there, the

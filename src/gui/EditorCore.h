@@ -51,6 +51,7 @@ public:
 	virtual void setVisible(bool visible) = 0;
 	virtual bool setScale(double) { return false; } // the host's idea of `scale()`
 	virtual void pump() {} // Linux: from the host's timer, runs GTK's events
+	virtual bool windowGone() const { return false; }
 
 	PluginCircuitPlugin &plugin;
 	uint32_t width = 1000, height = 680; // the size we want; the layout uses the container's real size

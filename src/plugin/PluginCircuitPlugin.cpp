@@ -737,6 +737,7 @@ void PluginCircuitPlugin::onTimer(clap_id timerId) {
 		if (editor_) editor_->pump();
 		return;
 	}
+	if (editor_ && editor_->windowGone()) return; // the bridge runs GTK's events in its page's timer
 	if (current_) current_->inner->onTimer(timerId);
 }
 

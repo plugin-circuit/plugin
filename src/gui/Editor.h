@@ -29,6 +29,7 @@ public:
 	bool show();
 	bool hide();
 	void pump(); // Linux: from the host's timer
+	bool windowGone() const; // Linux: the host destroyed it and has not told us yet
 
 	// main thread, called by the plugin around inner-plugin swaps
 	void innerWillChange();

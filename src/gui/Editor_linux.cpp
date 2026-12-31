@@ -88,9 +88,10 @@ public:
 		(visible ? XMapWindow : XUnmapWindow)(display(), id());
 		XFlush(display());
 	}
+	bool windowGone() const override { return parented() && !exists(container); }
 	void pump() override {
 		// inside a GLib loop (the standalone app's, or a GTK host's) everything runs without our help
-		if (g_main_depth() > 0 || (parented() && !exists(container))) return;
+		if (g_main_depth() > 0 || windowGone()) return;
 		for (int i = 0; i < 200 && g_main_context_iteration(nullptr, FALSE); ++i) {}
 	}
 

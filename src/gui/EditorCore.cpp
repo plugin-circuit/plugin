@@ -530,6 +530,7 @@ bool Editor::preferredApi(const char **api, bool *isFloating) {
 }
 bool Editor::create() { return impl && impl->create(); }
 void Editor::pump() { impl->pump(); }
+bool Editor::windowGone() const { return impl->windowGone(); }
 bool Editor::setScale(double scale) { return impl->setScale(scale); }
 bool Editor::getSize(uint32_t &w, uint32_t &h) {
 	const auto s = impl->sizeForHost();

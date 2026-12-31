@@ -52,6 +52,7 @@ inline int failures = 0;
 inline void setEnv(const char *name, const char *value) { // "" removes it
 #if defined(_WIN32)
 	_putenv_s(name, value);
+	SetEnvironmentVariableA(name, *value ? value : nullptr); // the plugin has another C runtime
 #else
 	if (*value) setenv(name, value, 1);
 	else unsetenv(name);
@@ -175,8 +176,20 @@ public:
 		noState = add(archives, "no-state");
 	}
 	~Sessions() {
+		if (failures) explain();
 		std::error_code ec;
 		plugincircuit::fs::remove_all(home_, ec);
+	}
+
+	// after a failure: what the plugin logged and what is in its folders
+	static void explain() {
+		namespace fs = plugincircuit::fs;
+		std::ifstream log(plugincircuit::Paths::root() / "logs" / "plugin-circuit.log", std::ios::binary);
+		const std::string text((std::istreambuf_iterator<char>(log)), {});
+		std::printf("--- the log's end\n%s\n--- packages\n", text.substr(text.size() > 6000 ? text.size() - 6000 : 0).c_str());
+		std::error_code ec;
+		for (fs::recursive_directory_iterator it(plugincircuit::Paths::packages(), ec), end; !ec && it != end; it.increment(ec))
+			std::printf("%s\n", plugincircuit::utf8(it->path().lexically_relative(plugincircuit::Paths::packages())).c_str());
 	}
 
 	void cache(const TestWclap &w) {
@@ -187,6 +200,7 @@ public:
 	void slow(const TestWclap &w, double seconds) {
 		std::error_code ec;
 		plugincircuit::fs::remove_all(plugincircuit::Paths::packages() / w.sha256, ec);
+		if (ec) std::printf("note: %s stays in part, as Windows keeps the folder of a loaded plugin: %s\n", w.id.c_str(), plugincircuit::errorText(ec).c_str());
 		store.delay = seconds;
 	}
 	// what a DAW saved; `level` is the plugin's one parameter in dB

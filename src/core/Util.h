@@ -20,6 +20,8 @@ inline std::string utf8(const fs::path &path) {
 }
 // Throws on Windows if it isn't UTF-8.
 inline fs::path fromUtf8(std::string_view text) { return fs::path(std::u8string(reinterpret_cast<const char8_t *>(text.data()), text.size())); }
+// A variable of the process, "" without one. On Windows std::getenv() would be this module's copy from when it was loaded.
+std::string environment(const char *name);
 // The system's text for an error, as UTF-8 too: on Windows it comes in the user's code page.
 std::string errorText(const std::error_code &error);
 

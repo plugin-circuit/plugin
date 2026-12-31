@@ -1,5 +1,7 @@
 #pragma once
 // Waiting for a plugin to load, on a thread the DAW needs back.
+#include "core/Util.h"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -20,8 +22,8 @@ private:
 	friend class Awaited;
 	Clock::time_point until() const {
 		if (inVain_.load() > 0) return Clock::now();
-		const char *ms = std::getenv(variable_); // tests set it
-		return Clock::now() + (ms ? std::chrono::milliseconds(std::atoi(ms)) : usual_);
+		const auto ms = environment(variable_); // tests set it
+		return Clock::now() + (ms.empty() ? usual_ : std::chrono::milliseconds(std::atoi(ms.c_str())));
 	}
 	const char *const variable_;
 	const std::chrono::milliseconds usual_;

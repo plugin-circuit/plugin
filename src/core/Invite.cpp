@@ -222,11 +222,11 @@ void Invite::check() {
 bool Invite::worthRetrying() {
 	if (allowed()) return true;
 	if (access() != Access::Limited && access() != Access::Unknown) return false;
-	const char *ms = std::getenv("PLUGINCIRCUIT_LOCKOUT_MS"); // tests set it
+	const auto ms = environment("PLUGINCIRCUIT_LOCKOUT_MS"); // tests set it
 	std::lock_guard lock(mutex);
 	if (limitedAt == std::chrono::steady_clock::time_point{}) return false; // the invite just isn't checked yet
 	if (current.load() == Access::Unknown) return true; // the store has answered since
-	return std::chrono::steady_clock::now() - limitedAt >= (ms && *ms ? std::chrono::milliseconds(std::atoi(ms)) : std::chrono::minutes(15)); // the store's
+	return std::chrono::steady_clock::now() - limitedAt >= (ms.empty() ? std::chrono::minutes(15) : std::chrono::milliseconds(std::atoi(ms.c_str()))); // the store's
 }
 
 std::string Invite::whyLimited() { return "Too many tries: the store takes no more from here for up to 15 minutes"; }

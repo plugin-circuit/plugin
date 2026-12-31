@@ -15,6 +15,21 @@
 
 namespace plugincircuit {
 
+std::string environment(const char *name) {
+#if defined(_WIN32)
+	std::string value(256, '\0');
+	for (;;) {
+		const DWORD size = GetEnvironmentVariableA(name, value.data(), DWORD(value.size()));
+		const bool fits = size < value.size();
+		value.resize(size);
+		if (fits) return value;
+	}
+#else
+	const char *value = std::getenv(name);
+	return value ? value : "";
+#endif
+}
+
 std::string errorText(const std::error_code &error) {
 #if defined(_WIN32)
 	const auto text = error.message(); // FormatMessageA's

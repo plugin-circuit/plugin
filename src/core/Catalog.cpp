@@ -140,8 +140,8 @@ fs::path Catalog::ensurePackage(const std::string &sha256, const HttpProgress &p
 	auto partial = Paths::packages() / ".downloads" / (sha256 + ".part");
 	fs::create_directories(partial.parent_path(), ec);
 	using Clock = std::chrono::steady_clock;
-	const char *ms = std::getenv("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS"); // tests set it
-	const auto patience = std::chrono::milliseconds(ms ? std::atoi(ms) : 30000);
+	const auto ms = environment("PLUGINCIRCUIT_DOWNLOAD_WAIT_MS"); // tests set it
+	const auto patience = std::chrono::milliseconds(ms.empty() ? 30000 : std::atoi(ms.c_str()));
 	auto since = Clock::now();
 	uintmax_t size = 0;
 	bool cancelled = false;

@@ -121,6 +121,7 @@ static fs::path installVerified(const std::vector<uint8_t> &archive, const std::
 		fs::remove_all(tmp, ec);
 		return {};
 	}
+	if (!fs::is_directory(finalDir, ec)) fs::remove(finalDir, ec); // a file or a dead link in its place
 	fs::rename(tmp, finalDir, ec);
 	std::string why;
 	if (ec) { // another instance won the race, or what is there has lost its module: replaced, unless somebody uses it

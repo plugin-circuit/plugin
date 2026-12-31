@@ -138,6 +138,9 @@ int main() {
 			CHECK(Catalog::installArchive(whole, sum, error).empty() && error.find("in use") != std::string::npos);
 		}
 		CHECK(Catalog::installArchive(whole, sum, error) == root && fs::exists(root / "module.wasm"));
+		fs::remove_all(Paths::packages() / sum); // nor does a file in its place keep it away
+		std::ofstream(Paths::packages() / sum) << "x";
+		CHECK(Catalog::installArchive(whole, sum, error) == root);
 		for (auto &f : fs::directory_iterator(Paths::packages())) CHECK(f.path().filename() == sum); // nothing is left over
 	}
 

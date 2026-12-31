@@ -29,6 +29,7 @@ same XEmbed block as the bridge's Linux part. The webview-gui commits below are 
 | `cmake/patches/wclap-cpp-msvc-scoped.patch` | `wclap-cpp` (bridge submodule, upstream [WebCLAP/wclap-cpp](https://github.com/WebCLAP/wclap-cpp) `4ad3003`) | `MemoryArenaPool::scoped()`: take the arena reference before moving the `unique_ptr`; MSVC evaluated the move first and every WCLAP crashed on load on Windows. Applied by `CMakeLists.txt` after fetching the bridge (skipped when already applied). Drop it once upstream has the fix. |
 | `cmake/patches/clap-wrapper-no-component-handler.patch` | clap-wrapper v0.12.1 | `param_rescan()` and `tail_changed()` of the VST3 follow the component handler without checking it: a DAW that sets the state or the offline mode before a handler crashed once the plugin was loaded by then. Applied the same way. |
 | `cmake/patches/tanh-net-bearer-post.patch` | tanh-net, vendored from tanh-lib (`third_party/tanh-net`) | `HttpClient`: a bearer token (`Options::m_bearer_token`) that goes to the URL's own origin only, also when a redirect leads elsewhere, and `post_to_string()`, for NSURLSession, WinHTTP and curl. `CMakeLists.txt` applies it to a copy in the build folder. Drop it once tanh-lib has both. |
+| `cmake/patches/tanh-net-windows-cancel.patch` | the same, after it | WinHTTP in its asynchronous mode, so that `cancel()` works while a server is silent, as with NSURLSession and curl: removing a track waited for the store's answer, for up to 10 minutes. |
 
 ## Updating
 

@@ -156,25 +156,27 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 endif()
 
 # --- tanh-net (vendored from tanh-lib): platform-native HTTPS + SHA-256 ---------------
-# A bearer token and POST aren't in tanh-lib yet: patched in a copy (docs/UPSTREAM.md)
+# A bearer token, POST and cancelling a silent request on Windows aren't in tanh-lib yet: patched in a copy (docs/UPSTREAM.md)
 set(TANH_NET_DIR ${CMAKE_CURRENT_BINARY_DIR}/tanh-net)
-set(TANH_NET_PATCH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/tanh-net-bearer-post.patch)
+set(TANH_NET_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/tanh-net-bearer-post.patch
+	${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/tanh-net-windows-cancel.patch) # in this order
 file(GLOB_RECURSE TANH_NET_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/*.h ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/*.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/*.mm)
 file(REMOVE_RECURSE ${TANH_NET_DIR}-patched)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/ DESTINATION ${TANH_NET_DIR}-patched)
-execute_process(COMMAND ${CMAKE_COMMAND} -E env GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR} git apply ${TANH_NET_PATCH}
+execute_process(COMMAND ${CMAKE_COMMAND} -E env GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR} git apply ${TANH_NET_PATCHES}
 	WORKING_DIRECTORY ${TANH_NET_DIR}-patched RESULT_VARIABLE rc) # the ceiling: git would look for the files in our own repo
 file(READ ${TANH_NET_DIR}-patched/include/tanh/net/HttpClient.h patched)
-if (NOT rc EQUAL 0 OR NOT patched MATCHES "m_bearer_token")
-	message(FATAL_ERROR "Couldn't apply ${TANH_NET_PATCH}")
+file(READ ${TANH_NET_DIR}-patched/src/HttpClient_windows.cpp patched_windows)
+if (NOT rc EQUAL 0 OR NOT patched MATCHES "m_bearer_token" OR NOT patched_windows MATCHES "class AsyncRequest")
+	message(FATAL_ERROR "Couldn't apply ${TANH_NET_PATCHES}")
 endif()
 foreach(file ${TANH_NET_FILES}) # unchanged ones aren't built again
 	configure_file(${TANH_NET_DIR}-patched/${file} ${TANH_NET_DIR}/${file} COPYONLY)
 	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tanh-net/${file})
 endforeach()
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TANH_NET_PATCH})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${TANH_NET_PATCHES})
 add_library(tanh-net STATIC ${TANH_NET_DIR}/src/HttpClient.cpp ${TANH_NET_DIR}/src/Sha256.cpp)
 target_include_directories(tanh-net PUBLIC ${TANH_NET_DIR}/include PRIVATE ${TANH_NET_DIR}/src)
 if (APPLE)

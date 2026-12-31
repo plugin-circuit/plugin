@@ -1,9 +1,11 @@
 #include "core/Util.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <choc/containers/choc_zlib.h>
 #include <sstream>
+#include <string_view>
 
 namespace plugincircuit {
 
@@ -62,11 +64,30 @@ static uint64_t parseOctal(const char *p, size_t n) {
 	return v;
 }
 
-static bool safeRelative(const std::string &name) {
+// Names Windows gives to devices, whatever follows a dot
+static bool isDevice(std::string_view part) {
+	std::string name(part.substr(0, part.find('.')));
+	while (!name.empty() && name.back() == ' ') name.pop_back();
+	for (char &c : name)
+		if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+	for (const char *device : {"con", "prn", "aux", "nul", "conin$", "conout$"})
+		if (name == device) return true;
+	if (name.rfind("com", 0) != 0 && name.rfind("lpt", 0) != 0) return false;
+	const auto number = std::string_view(name).substr(3);
+	return (number.size() == 1 && number[0] >= '0' && number[0] <= '9') || number == "\xc2\xb9" || number == "\xc2\xb2" || number == "\xc2\xb3";
+}
+
+// A name in an archive: a file or folder below the one it is unpacked into, on every system. The rules are the same
+// everywhere, so that a package either works on all of them or on none.
+static bool safeName(std::string_view name) {
 	if (name.empty() || name[0] == '/') return false;
-	fs::path p(name);
-	for (const auto &part : p) {
-		if (part == "..") return false;
+	for (const char c : name)
+		if (c == '\\' || c == ':' || (unsigned char)c < 0x20) return false;
+	while (!name.empty()) {
+		const auto part = name.substr(0, name.find('/'));
+		name.remove_prefix(std::min(part.size() + 1, name.size()));
+		if (part.empty() || part == ".") continue;
+		if (part.back() == '.' || part.back() == ' ' || isDevice(part)) return false; // also "..": Windows drops dots and spaces at the end
 	}
 	return true;
 }
@@ -122,7 +143,8 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 		while (name.rfind("./", 0) == 0) name = name.substr(2);
 
 		if (!name.empty() && name != ".") {
-			if (!safeRelative(name)) return "tar: unsafe path " + name;
+			if (!safeName(name)) return "tar: unsafe path " + name;
+			if (type == '1' || type == '2') return "tar: a link " + name;
 			fs::path out = destDir / name;
 			if (type == '5') {
 				fs::create_directories(out, ec);
@@ -131,7 +153,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 				std::ofstream f(out, std::ios::binary);
 				if (!f) return "can't write " + utf8(out);
 				f.write(reinterpret_cast<const char *>(tar.data() + dataPos), (std::streamsize)size);
-			} // symlinks, devices etc. are skipped on purpose
+			} // devices etc. are skipped on purpose
 		}
 		pos = next;
 	}

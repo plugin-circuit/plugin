@@ -25,6 +25,52 @@ static bool listedInUse(const std::string &sha) {
 	return false;
 }
 
+// a .tar.gz with one entry, stored without compression
+static std::vector<uint8_t> archive(const std::string &name, const std::string &text, char type = '0') {
+	std::string tar(1024, '\0');
+	tar.replace(0, name.size(), name);
+	std::snprintf(tar.data() + 124, 12, "%011o", unsigned(text.size()));
+	tar[156] = type;
+	if (type == '1' || type == '2') tar.replace(157, 7, "../../x");
+	tar.replace(257, 5, "ustar");
+	tar.replace(512, text.size(), text);
+	tar.append(1024, '\0');
+	const auto n = uint16_t(tar.size());
+	std::vector<uint8_t> gz{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 1, uint8_t(n), uint8_t(n >> 8), uint8_t(~n), uint8_t(uint16_t(~n) >> 8)};
+	gz.insert(gz.end(), tar.begin(), tar.end());
+	gz.insert(gz.end(), 8, 0); // checksum and size, which nobody reads
+	return gz;
+}
+
+// The same names pass, and the same ones are refused, on every system
+static void names(const fs::path &home) {
+	const auto unpacked = home / "archives" / "names";
+	const auto files = [&] {
+		std::error_code ec;
+		size_t n = 0;
+		for (auto &f : fs::recursive_directory_iterator(home, ec)) n += f.is_regular_file();
+		return n;
+	};
+	size_t count = files();
+	for (const char *name : {"module.wasm", "./ui/index.html", "ui/a b.js", "ui/console.js", "ui/com.js", "ui/com10", "ui/.hidden", "ui/a..b", "ui/nullable.txt"}) {
+		if (const auto e = extractTarGz(archive(name, "x"), unpacked); !e.empty() || files() != ++count) {
+			std::printf("FAIL %s: %s\n", name, e.c_str());
+			++failures;
+		}
+	}
+	for (const char *name : {"/x", "//server/x", "../x", "ui/../../x", "ui/..", "C:/x", "C:x", "ui/C:/x", "\\x", "\\\\server\\x", "..\\x", "ui\\..\\..\\x",
+	                         "ui/.. /x", "ui/.../x", "ui/x.", "ui/x ", "ui/x:stream", "CON", "ui/nul", "ui/Nul.txt", "ui/aux .js", "COM1", "lpt9.wasm", "com\xc2\xb9", "conin$",
+	                         "ui/nul/x", "a\nb"}) {
+		if (extractTarGz(archive(name, "x"), unpacked).empty() || files() != count) {
+			std::printf("FAIL %s wasn't refused\n", name);
+			++failures;
+			count = files();
+		}
+	}
+	for (const char link : {'1', '2'}) CHECK(!extractTarGz(archive("link", "", link), unpacked).empty());
+	CHECK(!fs::exists(fs::symlink_status(unpacked / "link")));
+}
+
 int main() {
 	const auto home = fs::temp_directory_path() / ("plugincircuit-package-cache-" + std::to_string(std::rand()));
 	fs::remove_all(home);
@@ -34,6 +80,7 @@ int main() {
 #else
 	setenv("PLUGINCIRCUIT_HOME", home.c_str(), 1);
 #endif
+	names(home);
 	// a package as the cache keeps it: <packages>/<sha256>/bundle/<name>.wclap/module.wasm
 	const std::string sha(64, 'a');
 	const auto bundle = Paths::packages() / sha / "bundle" / "test.wclap";

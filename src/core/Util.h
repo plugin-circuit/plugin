@@ -25,7 +25,8 @@ std::string sha256Hex(const void *data, size_t size);
 std::string sha256HexOfFile(const fs::path &file); // "" on read error
 
 // --- gzip + ustar ----------------------------------------------------------------------
-// Extracts a .tar.gz held in memory into `destDir` (created). Rejects absolute paths and "..".
+// Extracts a .tar.gz held in memory into `destDir` (created). Rejects links and names that could lead
+// out of it, or that one of our systems can't have as they are.
 // Returns "" on success, else an error message.
 std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir);
 // Finds the directory holding module.wasm (destDir itself or a nested folder). Empty path if none.

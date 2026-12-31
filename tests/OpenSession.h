@@ -1,6 +1,7 @@
 #pragma once
 // For the offline render tests: DAW sessions that hold a test WCLAP, which is in the package cache already or comes
 // from a stand-in for the store that takes its time. In a scratch data folder; no sound, no window.
+#include "ScratchHome.h"
 #include "core/Catalog.h"
 #include "core/Util.h"
 #include "plugin/StateCodec.h"
@@ -164,9 +165,7 @@ public:
 
 	explicit Sessions(const std::string &archives) {
 		namespace fs = plugincircuit::fs;
-		home_ = fs::temp_directory_path() / ("plugincircuit-offline-render-" + std::to_string(std::random_device{}()));
-		fs::create_directories(home_);
-		setEnv("PLUGINCIRCUIT_HOME", home_.string().c_str());
+		home_ = scratchHome("sessions");
 		sine = add(archives, "sine");
 		gain = add(archives, "gain");
 		latency = add(archives, "latency");

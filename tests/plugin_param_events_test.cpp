@@ -10,6 +10,7 @@
 //           re-reads visible parameters, finds it): it must still hold -6 dB.
 //
 // Usage: plugincircuit-plugin-param-events-test <PluginCircuit.clap> <test-param-events.wclap.tar.gz>
+#include "ScratchHome.h"
 #include "core/Catalog.h"
 #include "core/Util.h"
 #include "plugin/StateCodec.h"
@@ -28,7 +29,6 @@
 #include <iterator>
 #include <string>
 #include <thread>
-#include <random>
 #include <vector>
 
 #include "../tools/ClapLoad.h"
@@ -139,11 +139,8 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	// offline, in a scratch data folder
-	const auto home = plugincircuit::fs::temp_directory_path() / ("plugincircuit-param-events-" + std::to_string(std::random_device{}()));
+	const auto home = scratchHome("param-events");
 	std::error_code ec;
-	plugincircuit::fs::create_directories(home, ec);
-	if (ec) return 1;
-	setEnv("PLUGINCIRCUIT_HOME", home.string().c_str());
 	setEnv("PLUGINCIRCUIT_API", "http://127.0.0.1:9"); // nothing listens: the catalog is unreachable
 
 	std::ifstream f(argv[2], std::ios::binary);

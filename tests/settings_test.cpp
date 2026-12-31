@@ -1,5 +1,6 @@
 // Settings (docs/PLAN.md, phase 4): the schema's validation, instance settings in our state (and a state from before
 // them), and machine settings shared in a process and picked up from another process's write.
+#include "ScratchHome.h"
 #include "api/SettingsSchema.h"
 #include "core/Settings.h"
 #include "core/Util.h"
@@ -11,18 +12,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
-#include <random>
 
 using namespace plugincircuit;
-
-// setenv isn't on Windows
-static void setEnv(const char *name, const char *value) {
-#if defined(_WIN32)
-	_putenv_s(name, value);
-#else
-	setenv(name, value, 1);
-#endif
-}
 
 static int failures = 0;
 #define CHECK(cond)                                                                                                    \
@@ -107,10 +98,7 @@ int main() {
 
 	// ---- machine settings: one copy per process; another process's write is picked up
 	{
-		auto home = fs::temp_directory_path() / ("plugincircuit-settings-test-" + std::to_string(std::random_device{}()));
-		fs::remove_all(home);
-		fs::create_directories(home);
-		setEnv("PLUGINCIRCUIT_HOME", home.string().c_str());
+		const auto home = scratchHome("settings");
 		const auto file = home / "settings.json";
 		writeFile(file, R"({"audioWaitRatio": 0.4, "fromTheFuture": "keep me"})");
 

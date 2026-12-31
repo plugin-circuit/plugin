@@ -1,5 +1,6 @@
 // The package in-use lock (core/PackageCache): a loaded package can't be deleted, a listing shows it in use, and a
 // lock taken after a delete isn't held. flock on POSIX, LockFileEx on Windows; this runs on both in CI.
+#include "ScratchHome.h"
 #include "core/PackageCache.h"
 #include "core/Util.h"
 
@@ -67,19 +68,18 @@ static void names(const fs::path &home) {
 			count = files();
 		}
 	}
+	CHECK(!extractTarGz(archive("ui/\xff.wav", "x"), unpacked).empty() && files() == count);
+	const std::string umlauts = "ui/gr\xc3\xb6\xc3\x9f" "e \xe6\x97\xa5\xe6\x9c\xac.wav"; // the name has to be the same for the plugin that opens it
+	CHECK(extractTarGz(archive(umlauts, "sound"), unpacked).empty());
+	std::string text;
+	std::ifstream(unpacked / fromUtf8(umlauts), std::ios::binary) >> text;
+	CHECK(text == "sound");
 	for (const char link : {'1', '2'}) CHECK(!extractTarGz(archive("link", "", link), unpacked).empty());
 	CHECK(!fs::exists(fs::symlink_status(unpacked / "link")));
 }
 
 int main() {
-	const auto home = fs::temp_directory_path() / ("plugincircuit-package-cache-" + std::to_string(std::rand()));
-	fs::remove_all(home);
-	fs::create_directories(home);
-#if defined(_WIN32)
-	_putenv_s("PLUGINCIRCUIT_HOME", home.string().c_str());
-#else
-	setenv("PLUGINCIRCUIT_HOME", home.c_str(), 1);
-#endif
+	const auto home = scratchHome("package-cache");
 	names(home);
 	// a package as the cache keeps it: <packages>/<sha256>/bundle/<name>.wclap/module.wasm
 	const std::string sha(64, 'a');

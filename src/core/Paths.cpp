@@ -2,11 +2,31 @@
 
 #include <cstdlib>
 
+#if defined(_WIN32)
+#	ifndef NOMINMAX
+#		define NOMINMAX
+#	endif
+#	include <windows.h>
+#endif
+
 #if defined(PLUGINCIRCUIT_NO_STORE)
 #	error "A release needs the store's address: configure with -DPLUGINCIRCUIT_STORE_URL=https://..."
 #endif
 
 namespace plugincircuit {
+
+std::string errorText(const std::error_code &error) {
+#if defined(_WIN32)
+	const auto text = error.message(); // FormatMessageA's
+	std::wstring wide(text.size(), L'\0'); // never more characters than bytes
+	wide.resize(size_t(MultiByteToWideChar(CP_ACP, 0, text.data(), int(text.size()), wide.data(), int(wide.size()))));
+	std::string out(wide.size() * 3, '\0');
+	out.resize(size_t(WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), out.data(), int(out.size()), nullptr, nullptr)));
+	return out;
+#else
+	return error.message();
+#endif
+}
 
 // The per-user data folder: macOS ~/Library/Application Support/Plugin Circuit, Windows %APPDATA%\Plugin Circuit,
 // Linux $XDG_DATA_HOME/plugin-circuit (default ~/.local/share). PLUGINCIRCUIT_HOME overrides it (tests, the SDK).

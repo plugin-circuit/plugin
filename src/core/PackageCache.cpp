@@ -247,7 +247,7 @@ bool PackageCache::remove(const std::string &sha256, std::string &why) {
 	closeLockFile(lock);
 #endif
 	if (ec) {
-		why = ec.message();
+		why = errorText(ec);
 		return false;
 	}
 	fs::remove_all(trash, ec);

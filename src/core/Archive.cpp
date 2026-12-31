@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <choc/containers/choc_zlib.h>
+#include <choc/text/choc_UTF8.h>
 #include <sstream>
 #include <string_view>
 
@@ -99,7 +100,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 
 	std::error_code ec;
 	fs::create_directories(destDir, ec);
-	if (ec) return "can't create " + utf8(destDir) + ": " + ec.message();
+	if (ec) return "can't create " + utf8(destDir) + ": " + errorText(ec);
 
 	size_t pos = 0;
 	std::string longName; // GNU 'L' long names and pax 'path'
@@ -143,9 +144,15 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 		while (name.rfind("./", 0) == 0) name = name.substr(2);
 
 		if (!name.empty() && name != ".") {
+			if (choc::text::findInvalidUTF8Data(name.data(), name.size())) return "tar: a name isn't UTF-8";
 			if (!safeName(name)) return "tar: unsafe path " + name;
 			if (type == '1' || type == '2') return "tar: a link " + name;
-			fs::path out = destDir / name;
+			fs::path out;
+			try {
+				out = destDir / fromUtf8(name);
+			} catch (const std::exception &) { // Windows is stricter about UTF-8
+				return "tar: a name isn't UTF-8";
+			}
 			if (type == '5') {
 				fs::create_directories(out, ec);
 			} else if (type == '0' || type == '\0' || type == '7') {

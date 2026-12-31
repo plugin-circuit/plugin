@@ -18,7 +18,10 @@ inline std::string utf8(const fs::path &path) {
 	const auto s = path.u8string();
 	return {reinterpret_cast<const char *>(s.data()), s.size()};
 }
+// Throws on Windows if it isn't UTF-8.
 inline fs::path fromUtf8(std::string_view text) { return fs::path(std::u8string(reinterpret_cast<const char8_t *>(text.data()), text.size())); }
+// The system's text for an error, as UTF-8 too: on Windows it comes in the user's code page.
+std::string errorText(const std::error_code &error);
 
 // --- SHA-256 ---------------------------------------------------------------------------
 std::string sha256Hex(const void *data, size_t size);

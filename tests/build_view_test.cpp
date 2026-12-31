@@ -1,6 +1,7 @@
 // The Build view: a patch written in our window becomes the loaded plugin. It plays, keeps its macros and values when the
 // code changes, and comes back with the project without the window. The window is never shown, no audio device is opened.
 // plugincircuit-build-view-test <PluginCircuit.clap> <synth|fx|midi|agent> <breadboard's tests> <picture.png> <bun>
+#include "ScratchHome.h"
 #include TEST_PROCESS
 #include TEST_HOST
 #include TEST_WINDOW
@@ -95,8 +96,7 @@ int main(int argc, char **argv) {
 		return std::string(std::istreambuf_iterator<char>(in), {});
 	};
 	testwindow::start();
-	const auto home = fs::canonical(fs::temp_directory_path()) / ("plugincircuit-build-" + std::string(argv[2]) + "-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	setVariable("PLUGINCIRCUIT_HOME", home.string()); // not the user's
+	const auto home = scratchHome("build-" + std::string(argv[2])); // not the user's
 	Process server({bun, tests + "/upload-server.ts"}, true); // all of a catalog the view needs
 	CHECK(server.started());
 	const int port = std::atoi(server.readLine().c_str());
@@ -359,8 +359,7 @@ int main(int argc, char **argv) {
 	fill("name", "Made Here");
 	fill("author", "Tester");
 	fill("description", "Made by a test");
-	fs::create_directories(home);
-	const auto file = home / "made.wclap.tar.gz";
+	const auto file = home.parent_path() / ("made-" + std::to_string(std::random_device{}()) + ".wclap.tar.gz"); // its name goes through setVariable
 	testwindow::saveTo(file);
 	click("[data-publish=export]");
 	waitFor("saved as a file", [&] { return message().rfind("Saved to ", 0) == 0; });
@@ -389,6 +388,7 @@ int main(int argc, char **argv) {
 	server.kill();
 	std::error_code ec;
 	fs::remove_all(home, ec);
+	fs::remove(file, ec);
 	checkAudioAllocations();
 	std::fprintf(stderr, "ok\n");
 	std::fflush(stderr);

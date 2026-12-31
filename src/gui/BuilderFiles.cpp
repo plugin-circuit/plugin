@@ -50,7 +50,12 @@ static std::optional<Resource> read(const fs::path &file) {
 std::optional<Resource> file(const std::string &path, const std::string &token) {
 	static constexpr std::string_view kFolder = "/build/";
 	if (path.rfind(kFolder, 0) != 0) return {};
-	const auto relative = fs::path(path.substr(kFolder.size())).lexically_normal();
+	fs::path relative;
+	try {
+		relative = fromUtf8(std::string_view(path).substr(kFolder.size())).lexically_normal();
+	} catch (const std::exception &) { // Windows: not UTF-8
+		return {};
+	}
 	if (relative.empty() || relative.has_root_path() || *relative.begin() == "..") return {};
 	// the user's own build of Faust goes first: replaceable without touching our signed bundle
 	if (*relative.begin() == "faust")

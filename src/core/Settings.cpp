@@ -88,7 +88,7 @@ std::string Settings::set(const choc::value::ValueView &change) {
 		if (!f) return "settings.json couldn't be written";
 	}
 	fs::rename(tmp, file(), ec); // atomic: other processes read it
-	if (ec) return "settings.json couldn't be written: " + ec.message();
+	if (ec) return "settings.json couldn't be written: " + errorText(ec);
 	seen = stampOf(file());
 	current = next;
 	applyLocked();

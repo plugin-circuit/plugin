@@ -1,6 +1,7 @@
 // Errors (docs/PLAN.md 5.2): the lock-free ring for the bridge's diagnostics (connected once the bridge has a log
 // API); a WCLAP that traps leaves its module with an error.
 //   plugincircuit-plugin-errors-test <test-param-events.wclap.tar.gz>
+#include "ScratchHome.h"
 #include "core/BridgeLog.h"
 #include "core/Catalog.h"
 #include "core/InnerHost.h"
@@ -12,7 +13,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
-#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -76,15 +76,8 @@ int main(int argc, char **argv) {
 	}
 
 	// ---- a WCLAP that traps
-	const auto home = fs::temp_directory_path() / ("plugincircuit-errors-" + std::to_string(std::random_device{}()));
+	const auto home = scratchHome("errors");
 	std::error_code ec;
-	fs::create_directories(home, ec);
-	if (ec) return 1;
-#if defined(_WIN32)
-	_putenv_s("PLUGINCIRCUIT_HOME", home.string().c_str());
-#else
-	setenv("PLUGINCIRCUIT_HOME", home.c_str(), 1);
-#endif
 	std::ifstream f(argv[1], std::ios::binary);
 	std::vector<uint8_t> archive((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 	std::string sha, error;

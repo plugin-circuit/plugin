@@ -138,14 +138,16 @@ void hideMailAddresses(std::string &text) {
 // The user's name is often in it: "Lenas-MacBook-Pro.local"
 void hideComputer(std::string &text) {
 #if defined(_WIN32)
-	const char *name = std::getenv("COMPUTERNAME");
-	std::string host = name ? name : "";
+	const wchar_t *name = _wgetenv(L"COMPUTERNAME"); // in capitals
+	std::string host = name ? utf8(fs::path(name)) : "";
 #else
 	char name[256] = "";
 	std::string host = gethostname(name, sizeof(name) - 1) == 0 ? name : "";
 #endif
 	const auto lower = [](std::string s) {
 		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(tolower(c)); });
+		for (size_t i = 1; i < s.size(); ++i) // the capitals with accents of western Europe; each stays as long
+			if (const auto c = (unsigned char)s[i]; s[i - 1] == '\xc3' && c >= 0x80 && c <= 0x9e && c != 0x97) s[i] = char(c + 0x20);
 		return s;
 	};
 	const auto hide = [&](const std::string &whole) {

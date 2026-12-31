@@ -558,7 +558,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN AND NOT APPLE)
 		foreach(name gain param-events)
 			add_test(NAME editor-window-${name} COMMAND ${window_test_display} $<TARGET_FILE:plugincircuit-editor-window-test> $<TARGET_FILE:PluginCircuit_clap>
 				${TEST_WCLAPS_DIR}/dist/test-${name}.wclap.tar.gz studio.plugincircuit.test.${name} ${CMAKE_BINARY_DIR}/editor-window-${name})
-			set_tests_properties(editor-window-${name} PROPERTIES TIMEOUT 150 RESOURCE_LOCK display ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/window-home-${name}")
+			set_tests_properties(editor-window-${name} PROPERTIES TIMEOUT 150 RESOURCE_LOCK display ENVIRONMENT "PLUGINCIRCUIT_HOME=${CMAKE_BINARY_DIR}/window-home-${name} Jörg 日本") # as tests/ScratchHome.h
 		endforeach()
 	endif()
 endif()
@@ -621,7 +621,7 @@ if (PLUGINCIRCUIT_BUILD_PLUGIN)
 	# the Build view in our window, with the breadboard repo's test host: never shown, no audio device
 	add_executable(plugincircuit-build-view-test tests/build_view_test.cpp)
 	# not ${BREADBOARD_DIR}/tests: Windows would take its Process.h for the system's <process.h>
-	target_include_directories(plugincircuit-build-view-test PRIVATE ${CHOC_DIR})
+	target_include_directories(plugincircuit-build-view-test PRIVATE src ${CHOC_DIR})
 	target_link_libraries(plugincircuit-build-view-test PRIVATE clap)
 	target_compile_definitions(plugincircuit-build-view-test PRIVATE TEST_BINARY="PluginCircuit" TEST_PLUGIN_ID="studio.plugincircuit.host."
 		TEST_HOST="${BREADBOARD_DIR}/tests/TestHost.h" TEST_PROCESS="${BREADBOARD_DIR}/tests/Process.h" TEST_WINDOW="${BREADBOARD_DIR}/tests/TestWindow.h")

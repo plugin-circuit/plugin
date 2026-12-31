@@ -1,4 +1,5 @@
 // A tester's report and the log it is made of (core/Support.h): what is in them, and above all what isn't.
+#include "ScratchHome.h"
 #include "core/Invite.h"
 #include "core/Support.h"
 
@@ -6,7 +7,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
-#include <random>
 
 #if !defined(_WIN32)
 #	include <unistd.h>
@@ -42,9 +42,7 @@ static void cleaned(const std::string &text, const std::string &expected) {
 }
 
 int main() {
-	const auto home = fs::temp_directory_path() / ("plugincircuit support " + std::to_string(std::random_device{}()));
-	fs::create_directories(home);
-	setEnv("PLUGINCIRCUIT_HOME", home.string());
+	const auto home = scratchHome("support");
 	setEnv("PLUGINCIRCUIT_API", "https://store.example");
 
 	cleaned("invite PC-ABCDE-12345-FGHJK-67890-MNPQR!", "invite <invite>!");
@@ -78,6 +76,10 @@ int main() {
 	char computer[256] = "";
 	if (gethostname(computer, sizeof(computer) - 1) == 0 && std::string(computer).find("localhost") == std::string::npos && std::string(computer).size() > 3)
 		cleaned(std::string("on ") + computer + " now", "on <computer> now");
+#endif
+#if defined(_WIN32)
+	_wputenv_s(L"COMPUTERNAME", L"J\u00d6RG-PC");
+	cleaned("on J\xc3\xb6rg-pc now", "on <computer> now");
 #endif
 #if defined(__APPLE__)
 	{ // plugins in the user's own folders beside the installed ones

@@ -37,10 +37,16 @@
 		}                                                                                                              \
 	} while (0)
 
-static const clap_plugin *plugin;
-static bool callback = false;
-static std::set<clap_id> timers;
-static uint32_t askedW = 0, askedH = 0;
+struct Instance { // what the host keeps for each
+	const clap_plugin *plugin = nullptr;
+	bool callback = false;
+	std::set<clap_id> timers;
+	uint32_t askedW = 0, askedH = 0;
+};
+static Instance instances[2];
+static Instance *current = &instances[0]; // whose window `window` is
+static const clap_plugin *plugin;         // its plugin
+static Instance &of(const clap_host *host) { return *static_cast<Instance *>(host->host_data); }
 
 struct Child {
 	int x = 0, y = 0, w = 0, h = 0;
@@ -177,12 +183,15 @@ static const clap_plugin_entry *load(const char *file) {
 #endif
 
 static void pump(double seconds) {
-	auto *timer = (const clap_plugin_timer_support *)plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT);
 	const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
 	while (std::chrono::steady_clock::now() < end) {
 		events();
-		if (std::exchange(callback, false)) plugin->on_main_thread(plugin);
-		for (auto id : std::set<clap_id>(timers)) timer->on_timer(plugin, id);
+		for (auto &i : instances) {
+			if (!i.plugin) continue;
+			auto *timer = (const clap_plugin_timer_support *)i.plugin->get_extension(i.plugin, CLAP_EXT_TIMER_SUPPORT);
+			if (std::exchange(i.callback, false)) i.plugin->on_main_thread(i.plugin);
+			for (auto id : std::set<clap_id>(i.timers)) timer->on_timer(i.plugin, id);
+		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 }
@@ -215,34 +224,35 @@ int main(int argc, char **argv) {
 	CHECK(entry && entry->init(argv[1]));
 
 	static const clap_host_timer_support hostTimers = {
-		.register_timer = [](const clap_host *, uint32_t, clap_id *id) {
+		.register_timer = [](const clap_host *h, uint32_t, clap_id *id) {
 			static clap_id next = 1;
-			timers.insert(*id = next++);
+			of(h).timers.insert(*id = next++);
 			return true;
 		},
-		.unregister_timer = [](const clap_host *, clap_id id) { return timers.erase(id) > 0; },
+		.unregister_timer = [](const clap_host *h, clap_id id) { return of(h).timers.erase(id) > 0; },
 	};
 	static const clap_host_gui hostGui = {
 		.resize_hints_changed = [](const clap_host *) {},
-		.request_resize = [](const clap_host *, uint32_t w, uint32_t h) { // answered later, as REAPER does
-			askedW = w, askedH = h;
+		.request_resize = [](const clap_host *host, uint32_t w, uint32_t h) { // answered later, as REAPER does
+			of(host).askedW = w, of(host).askedH = h;
 			return true;
 		},
 		.request_show = [](const clap_host *) { return false; },
 		.request_hide = [](const clap_host *) { return false; },
 		.closed = [](const clap_host *, bool) {},
 	};
-	static const clap_host host = {CLAP_VERSION_INIT, nullptr, "window test", "", "", "1",
+	static const clap_host host = {CLAP_VERSION_INIT, &instances[0], "window test", "", "", "1",
 	                               [](const clap_host *, const char *id) -> const void * {
 		                               if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &hostTimers;
 		                               if (!std::strcmp(id, CLAP_EXT_GUI)) return &hostGui;
 		                               return nullptr;
 	                               },
-	                               [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *) { callback = true; }};
+	                               [](const clap_host *) {}, [](const clap_host *) {}, [](const clap_host *h) { of(h).callback = true; }};
 	auto *factory = (const clap_plugin_factory *)entry->get_factory(CLAP_PLUGIN_FACTORY_ID);
 	const auto *descriptor = factory->get_plugin_descriptor(factory, 0);
 	plugin = factory->create_plugin(factory, &host, descriptor->id);
 	CHECK(plugin && plugin->init(plugin));
+	instances[0].plugin = plugin;
 	auto *gui = (const clap_plugin_gui *)plugin->get_extension(plugin, CLAP_EXT_GUI);
 	CHECK(gui->is_api_supported(plugin, kApi, false));
 
@@ -256,7 +266,7 @@ int main(int argc, char **argv) {
 	auto run = [&](double seconds) {
 		for (int i = 0; i < seconds * 10; ++i) {
 			pump(0.1);
-			if (askedW) resize(std::exchange(askedW, 0), askedH);
+			if (current->askedW) resize(std::exchange(current->askedW, 0), current->askedH);
 		}
 	};
 	// the hosted plugin's window: in a window of ours that starts below the header
@@ -378,8 +388,52 @@ int main(int argc, char **argv) {
 	gui->destroy(plugin);
 	run(0.5);
 	std::fprintf(stderr, "closed long after its window\n");
-	plugin->destroy(plugin);
-	CHECK(timers.empty(), "%zu timers are left", timers.size());
+#if !defined(_WIN32)
+	{ // GTK's events are those of all instances: one's timers must not trip over the other's window
+		static clap_host second = host;
+		second.host_data = &instances[1];
+		instances[1].plugin = factory->create_plugin(factory, &second, descriptor->id);
+		CHECK(instances[1].plugin && instances[1].plugin->init(instances[1].plugin));
+		::Window windows[2]{};
+		auto use = [&](int i) {
+			windows[current - instances] = window;
+			current = &instances[i];
+			plugin = current->plugin;
+			window = windows[i];
+			gui->get_size(plugin, &w, &h);
+		};
+		open();
+		settle("the first of two");
+		use(1);
+		open();
+		settle("the second of two");
+		for (int gone : {0, 1}) {
+			use(gone);
+			closeWindow();
+			run(2);
+			std::fprintf(stderr, "window %d is gone, the timers of both went on\n", gone);
+			use(1 - gone);
+			check("the other one");
+			use(gone);
+			gui->hide(plugin);
+			gui->destroy(plugin);
+			run(0.5);
+			open();
+			settle("open beside the other one");
+			check("open beside the other one");
+		}
+		for (int i : {0, 1}) {
+			use(i);
+			close();
+			run(0.3);
+		}
+	}
+#endif
+	for (auto &i : instances) {
+		if (i.plugin) i.plugin->destroy(i.plugin);
+		CHECK(i.timers.empty(), "%zu timers are left", i.timers.size());
+		i.plugin = nullptr;
+	}
 	std::puts("ok");
 	std::fflush(stdout);
 	std::_Exit(0);

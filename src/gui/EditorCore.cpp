@@ -48,7 +48,7 @@ const clap_plugin_gui *EditorCore::innerGui() {
 }
 
 void EditorCore::createInnerGui() {
-	if (innerGuiCreated) return;
+	if (innerGuiCreated || windowGone()) return;
 	auto *inner = plugin.innerForGui();
 	auto *gui = innerGui();
 	if (!inner || !gui) return;

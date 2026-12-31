@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace plugincircuit {
@@ -71,6 +72,8 @@ public:
 			                 return FALSE;
 		                 }),
 		                 this);
+		// By GTK, if it hears that the host destroyed the window. It would destroy our page as well.
+		g_signal_connect(plug, "destroy", G_CALLBACK(+[](GtkWidget *, gpointer self) { static_cast<LinuxEditor *>(self)->forgetWindow(); }), this);
 		g_signal_connect(plug, "size-allocate", G_CALLBACK(+[](GtkWidget *, GdkRectangle *, gpointer self) { static_cast<LinuxEditor *>(self)->hostResized(); }), this);
 		gtk_widget_show_all(plug);
 		setVisible(true);
@@ -88,10 +91,11 @@ public:
 		(visible ? XMapWindow : XUnmapWindow)(display(), id());
 		XFlush(display());
 	}
-	bool windowGone() const override { return parented() && !exists(container); }
+	bool windowGone() const override { return gone || (parented() && !exists(container)); }
 	void pump() override {
 		// inside a GLib loop (the standalone app's, or a GTK host's) everything runs without our help
 		if (g_main_depth() > 0 || windowGone()) return;
+		const Trap trap; // the events are those of all instances, and another one's window may be gone
 		for (int i = 0; i < 200 && g_main_context_iteration(nullptr, FALSE); ++i) {}
 	}
 
@@ -99,6 +103,16 @@ protected:
 	GtkWidget *container = nullptr; // an offscreen window until the host names its parent, then a GtkPlug
 	::Window holder = 0;
 	bool isParented = false;
+	bool gone = false; // the host destroyed the window and hasn't closed us yet
+
+	void forgetWindow() {
+		auto *plug = std::exchange(container, nullptr);
+		g_signal_handlers_disconnect_by_data(plug, this);
+		if (web) gtk_container_remove(GTK_CONTAINER(plug), webView());
+		isParented = false;
+		holder = 0; // it was in that window
+		gone = true;
+	}
 
 	GtkWidget *webView() const { return static_cast<GtkWidget *>(web->getViewHandle()); }
 	::Window id() const { return GDK_WINDOW_XID(gtk_widget_get_window(container)); }
@@ -117,10 +131,13 @@ protected:
 	}
 	void destroyViews() override {
 		if (holder) XDestroyWindow(display(), holder);
-		if (container) gtk_widget_destroy(container);
+		if (container) {
+			g_signal_handlers_disconnect_by_data(container, this);
+			gtk_widget_destroy(container);
+		}
 		container = nullptr;
 		holder = 0;
-		isParented = false;
+		isParented = gone = false;
 		pump(); // the windows go now, before the host closes its own
 	}
 	void webGoes() override {
@@ -155,6 +172,7 @@ protected:
 		::Window root, parent, *children = nullptr;
 		unsigned n = 0;
 		std::vector<::Window> views;
+		if (!holder) return views;
 		if (XQueryTree(display(), holder, &root, &parent, &children, &n)) views.assign(children, children + n);
 		if (children) XFree(children);
 		return views;

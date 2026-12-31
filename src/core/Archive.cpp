@@ -7,6 +7,7 @@
 #include <choc/containers/choc_zlib.h>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace plugincircuit {
 
@@ -99,10 +100,12 @@ static bool isDevice(std::string_view part) {
 	return (number.size() == 1 && number[0] >= '0' && number[0] <= '9') || number == "\xc2\xb9" || number == "\xc2\xb2" || number == "\xc2\xb3";
 }
 
+constexpr size_t kLongestName = 4096; // macOS and Linux open no longer ones
+
 // A name in an archive: a file or folder below the one it is unpacked into, on every system. The rules are the same
 // everywhere, so that a package either works on all of them or on none.
 static bool safeName(std::string_view name) {
-	if (name.empty() || name[0] == '/') return false;
+	if (name.empty() || name.size() > kLongestName || name[0] == '/') return false;
 	for (const char c : name)
 		if (std::strchr("\\:<>\"|?*", c) || (unsigned char)c < 0x20) return false; // strchr finds 0, too
 	while (!name.empty()) {
@@ -115,15 +118,18 @@ static bool safeName(std::string_view name) {
 }
 
 // Whether the file or a folder it is in differs from an earlier one only in case: they are one on macOS and Windows and
-// two on Linux. `seen` has the names so far, by their lower case.
-static bool differsInCase(std::string_view name, std::map<std::string, std::string> &seen) {
-	std::string path;
+// two on Linux. `seen` has the names so far, by the number of their folder and their lower case, each with its number.
+using Seen = std::map<std::pair<size_t, std::string>, std::pair<std::string, size_t>>;
+static bool differsInCase(std::string_view name, Seen &seen) {
+	size_t folder = 0;
 	while (!name.empty()) {
 		const auto part = name.substr(0, name.find('/'));
 		name.remove_prefix(std::min(part.size() + 1, name.size()));
 		if (part.empty() || part == ".") continue;
-		path.append("/").append(part);
-		if (seen.try_emplace(lowerCase(path), path).first->second != path) return true;
+		const auto number = seen.size() + 1;
+		const auto &[known, itsNumber] = seen.try_emplace({folder, lowerCase(part)}, part, number).first->second;
+		if (known != part) return true;
+		folder = itsNumber;
 	}
 	return false;
 }
@@ -138,7 +144,7 @@ std::string extractTarGz(const std::vector<uint8_t> &gz, const fs::path &destDir
 	if (ec) return "can't create " + utf8(destDir) + ": " + errorText(ec);
 
 	size_t pos = 0;
-	std::map<std::string, std::string> seen;
+	Seen seen;
 	std::string longName; // GNU 'L' long names and pax 'path'
 	while (pos + 512 <= tar.size()) {
 		const char *h = reinterpret_cast<const char *>(tar.data() + pos);

@@ -36,6 +36,7 @@ static std::string entry(const std::string &name, const std::string &text, char 
 	if (type == '1' || type == '2') tar.replace(157, 7, "../../x");
 	tar.replace(257, 5, "ustar");
 	tar.replace(512, text.size(), text);
+	tar.resize((tar.size() + 511) / 512 * 512, '\0');
 	return tar;
 }
 
@@ -81,6 +82,11 @@ static void names(const fs::path &home) {
 	for (const auto &[first, second] : {std::pair("ui/both.js", "ui/Both.js"), {"ui/two/a", "ui/Two/b"}, {"ui/two/a", "./UI/b"}})
 		CHECK(!extractTarGz(packed(entry(first, "x") + entry(second, "x")), home / "archives" / "case").empty());
 	CHECK(extractTarGz(packed(entry("ui/a", "x") + entry("./ui/b", "x") + entry("ui//a", "x")), home / "archives" / "twice").empty());
+	count = files();
+	std::string deep; // names from a GNU 'L' entry can have any length
+	while (deep.size() < 30000) deep += "a/";
+	for (const auto &name : {deep + "x", std::string(4097, 'a')})
+		CHECK(extractTarGz(packed(entry("././@LongLink", name, 'L') + entry("x", "x")), home / "archives" / "long").starts_with("tar: unsafe path"));
 	count = files();
 	const std::string umlauts = "ui/gr\xc3\xb6\xc3\x9f" "e \xe6\x97\xa5\xe6\x9c\xac.wav"; // the name has to be the same for the plugin that opens it
 	CHECK(extractTarGz(archive(umlauts, "sound"), unpacked).empty());
